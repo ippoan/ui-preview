@@ -171,6 +171,13 @@ export class PreviewDO {
       "Content-Type": blob.contentType,
       // 拡張子由来の MIME を信頼させ、ブラウザの sniff を止める。
       "X-Content-Type-Options": "nosniff",
+      // 多層防御: 親ページの sandbox iframe を経由せず /p/* を直接ブラウザで開いた
+      // 場合でも opaque origin になるよう、応答自体に CSP sandbox を付ける。
+      // `allow-scripts` のみ (= allow-same-origin なし) なので配信オリジンの
+      // cookie/storage には触れず、デモ iframe (sandbox="allow-scripts") と隔離が揃う。
+      // source 制限ディレクティブは置かない (default-src 等を入れると opaque origin
+      // 下で自分の相対アセットまで弾いてしまうため) — 隔離は origin opacity で担う。
+      "Content-Security-Policy": "sandbox allow-scripts",
       // 配信オリジンは認証 cookie / 秘密 binding を一切持たない (Issue #1)。
       "Cache-Control": immutable
         ? "public, max-age=31536000, immutable" // 不変 URL は積極キャッシュ

@@ -34,6 +34,8 @@ describe("PreviewDO 受信→展開→保存→配信", () => {
     expect(idx.headers.get("content-type")).toContain("text/html");
     expect(idx.headers.get("cache-control")).toContain("immutable");
     expect(idx.headers.get("x-content-type-options")).toBe("nosniff");
+    // 直接ナビゲーションでも opaque origin 化する多層防御 CSP。
+    expect(idx.headers.get("content-security-policy")).toContain("sandbox");
     expect(await idx.text()).toBe("<h1>hello</h1>");
 
     // サブパス + 正しい MIME。

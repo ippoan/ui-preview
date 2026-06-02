@@ -12,6 +12,13 @@ account_id = "24b45709d060d957340180e995f0d373"
 enabled = true
 head_sampling_rate = 1
 
+# ─── Secrets ────────────────────────────────────────────────────────────────
+# 配信オリジンは認証 cookie / 秘密 binding を一切持たない設計 (Issue #1)。
+# このリポジトリは secret を必要としないが、ci-workflows の secret-verify
+# (GCP Secret Manager 突合) が監査可能なよう、空リストを明示宣言する。
+[secrets]
+required = []
+
 # ─── メトリクス駆動の閾値 (Issue #1「運用の肝」) ──────────────────────────────
 # ハードコードせず vars で上書き可能にする。初期値は緩め。get_preview_stats /
 # stats エンドポイントの status / suggestions[] 判定入力になる。
