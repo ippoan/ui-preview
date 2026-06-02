@@ -84,7 +84,7 @@ preview_url」を担う (Issue #1 ⑥)。`tsx → SSR/ビルド` の部分は fr
 node ssr-build.mjs            # → ./dist/index.html, ./dist/assets/*
 
 # 2. tar.gz にして DO へ直 PUT し、preview_url (latest) を得る
-UI_PREVIEW_BASE=https://ui-preview.example.workers.dev \
+UI_PREVIEW_BASE=https://ui-preview.ippoan.org \
   npm run publish-preview -- ./dist
 # stdout に latest_url、stderr に session/hash/size を出す。
 # 既存 session に新版を足すなら --session <id>。中身確認だけなら --dry-run。
@@ -99,12 +99,24 @@ UI_PREVIEW_BASE=https://ui-preview.example.workers.dev \
 `SqliteBlobStore` (DO の SQLite storage 直書き) のみ。後付けで `R2BlobStore` を足し、
 展開時にエントリ単位で振り分ければ (テキスト系=SQLite / `image/*`=R2) 画像だけ R2 へ流せる。
 
-## オリジン分離について
+## デプロイ先 / オリジン
 
-配信は本体と別オリジンにするのが設計意図 (cookie/storage 分離)。骨組み段階では
-workers.dev 既定オリジンから配信しつつ、親ページの sandbox iframe を
-`allow-same-origin` なしにして opaque origin 化で隔離を成立させている。本番では
-`PREVIEW_ORIGIN` に独立ドメイン / 別 workers.dev を入れて二層で守るのが堅い。
+custom domain `https://ui-preview.ippoan.org` で配信する (`wrangler.toml` の
+`[[routes]]`。ref-files.ippoan.org と同じ ippoan.org ゾーン)。MCP は
+`https://ui-preview.ippoan.org/mcp`。
+
+### オリジン分離について
+
+配信は本体と別オリジンにするのが設計意図 (cookie/storage 分離)。隔離は二層:
+
+1. プレビュー配信応答に `Content-Security-Policy: sandbox allow-scripts` を付与
+   (`src/do/preview-do.ts`) → 直接ナビゲーションでも opaque origin 化。
+2. 親ページは `sandbox="allow-scripts"` (allow-same-origin なし) の iframe で読む。
+
+`ippoan.org` サブドメインは public suffix ではないため `Domain=.ippoan.org`
+cookie が *.ippoan.org 間で共有され得るが、上記 1 によりプレビュー内スクリプトは
+opaque origin で cookie を一切セット/参照できない。より強い分離が要るなら独立した
+登録ドメイン (別 registrable domain) か `workers.dev` (public suffix) に置く。
 
 ## 開発
 

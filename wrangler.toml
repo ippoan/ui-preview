@@ -48,9 +48,16 @@ class_name = "PreviewDO"
 tag = "v1"
 new_sqlite_classes = ["PreviewDO"]
 
-# 本番のオリジン分離 (本体と別オリジン) は custom domain / 専用 workers.dev を
-# 後続で割り当てる。骨組み段階では workers.dev 既定オリジン + sandbox iframe で
-# 隔離を実証する (Issue #1 PR ⑤)。
-# [[routes]]
-# pattern = "ui-preview.example.org"
-# custom_domain = true
+# Custom domain。`wrangler deploy` で ippoan.org ゾーンに DNS record + route を
+# 自動生成する (ref-files.ippoan.org と同じ account / ゾーン)。
+#
+# 注意 (Issue #1 テスト計画): ippoan.org サブドメインは public suffix ではないので
+# `Domain=.ippoan.org` cookie が *.ippoan.org 間で共有され得る ("食い込み")。
+# ただしプレビュー配信応答には `Content-Security-Policy: sandbox` を付与し
+# (src/do/preview-do.ts)、親ページも `sandbox="allow-scripts"` (allow-same-origin
+# なし) の iframe で読むため、プレビュー内スクリプトは opaque origin に隔離され
+# cookie を一切セット/参照できない。より強い分離が要るなら独立した登録ドメイン
+# (別 registrable domain) か workers.dev (public suffix) に置く。
+[[routes]]
+pattern = "ui-preview.ippoan.org"
+custom_domain = true
