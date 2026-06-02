@@ -15,8 +15,10 @@ export default defineWorkersConfig({
       reporter: ["text", "json-summary", "lcov"],
       reportsDirectory: "./coverage",
       include: ["src/**/*.ts"],
-      // index.ts は Workers runtime glue (DO 経路含む) なので統合テスト側で踏む。
-      exclude: ["src/env.ts"],
+      // src/env.ts は型/設定のみ。src/mcp/server.ts は MCP SDK 配線で、SDK が
+      // ajv の JSON-module require で workers-pool loader を壊すため pool では
+      // 踏めない (ロジックは src/mcp/tools.ts を直接テスト)。
+      exclude: ["src/env.ts", "src/mcp/server.ts"],
     },
     poolOptions: {
       workers: {
