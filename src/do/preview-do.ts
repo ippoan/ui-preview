@@ -64,6 +64,11 @@ export class PreviewDO {
     if (req.method === "PUT" || req.method === "POST") {
       return this.handleUpload(req);
     }
+    // ライブ更新の WebSocket (親ページが latest 変化を push で受ける)。polling より
+    // request が圧倒的に少なく即時。Hibernatable WS なのでアイドル中は課金されない。
+    if (rest === "ws" && req.headers.get("Upgrade") === "websocket") {
+      return this.handleWs();
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       return text("method not allowed", 405);
     }
@@ -83,6 +88,8 @@ export class PreviewDO {
     if (rest === "latest" || rest.startsWith("latest/")) {
       const latest = this.getLatest();
       if (!latest) return text("no version yet", 404);
+      // 既存 session でも閲覧時に掃除 alarm を仕込み直す (TTL を効かせ続ける)。
+      await this.ensureAlarm();
       return this.serve(latest, stripPrefix(rest, "latest"), false, onDelivery);
     }
     // それ以外: 先頭セグメント = hash, 残り = サブパス。
@@ -110,6 +117,49 @@ export class PreviewDO {
     return new URL(req.url).origin;
   }
 
+  // ─── ライブ更新 WebSocket (Hibernatable) ───────────────────────────────────
+
+  /** WS upgrade を受け、接続直後に現在の latest を 1 回送る (client の基準値)。 */
+  private async handleWs(): Promise<Response> {
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server); // hibernation 管理下に置く
+    const latest = this.getLatest();
+    if (latest) server.send(JSON.stringify({ type: "latest", hash: latest }));
+    await this.ensureAlarm(); // 閲覧中も TTL を効かせる
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** 接続中の全 WS に push する。 */
+  private broadcast(payload: unknown): void {
+    const msg = JSON.stringify(payload);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(msg);
+      } catch {
+        /* 切断済みは無視 */
+      }
+    }
+  }
+
+  // hibernation API: 受信はしない (push 専用) が、lifecycle handler は定義しておく。
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (message === "ping") {
+      try {
+        ws.send("pong");
+      } catch {
+        /* noop */
+      }
+    }
+  }
+  async webSocketClose(): Promise<void> {
+    /* per-socket state は持たないので掃除不要 */
+  }
+  async webSocketError(): Promise<void> {
+    /* noop */
+  }
+
   /** tar.gz 直 PUT を受けて展開・保存し、latest を更新する。 */
   private async handleUpload(req: Request): Promise<Response> {
     const th = thresholds(this.env);
@@ -133,6 +183,8 @@ export class PreviewDO {
       .toArray();
     if (existing.length > 0) {
       this.setLatest(hash);
+      await this.ensureAlarm();
+      this.broadcast({ type: "latest", hash });
       const v = existing[0];
       return json({
         session: this.session,
@@ -172,6 +224,8 @@ export class PreviewDO {
       );
       this.setLatest(hash);
     });
+    await this.ensureAlarm();
+    this.broadcast({ type: "latest", hash });
 
     return json({
       session: this.session,
@@ -235,10 +289,67 @@ export class PreviewDO {
     return json({
       session: this.session,
       latest: this.getLatest(),
+      ttl_seconds: th.ttlSeconds,
       versions: metas,
       thresholds: th,
       ...evald,
     });
+  }
+
+  // ─── TTL 掃除 (Issue #1「掃除 / TTL」) ─────────────────────────────────────
+  // 最後の publish から ttlSeconds 経過したら版を消す。版は created_at 昇順に
+  // 期限切れになるので、alarm で期限切れ分をまとめて削除し、残りがあれば次の
+  // 期限に再スケジュールする。全部消えたら session は空 (404) になる。
+
+  private ttlMs(): number {
+    return thresholds(this.env).ttlSeconds * 1000;
+  }
+
+  /** 掃除 alarm が未設定なら、現時点 + TTL に設定する。 */
+  private async ensureAlarm(): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + this.ttlMs());
+    }
+  }
+
+  /** DO alarm: 期限切れの版を掃除し、残があれば次の期限に再スケジュール。 */
+  async alarm(): Promise<void> {
+    this.pruneExpired(Date.now());
+    const rem = this.sql
+      .exec<{ m: number | null }>("SELECT MIN(created_at) AS m FROM versions")
+      .toArray();
+    const minCreated = rem[0]?.m;
+    if (minCreated != null) {
+      await this.ctx.storage.setAlarm(minCreated + this.ttlMs());
+    } else {
+      // 全版が期限切れで消えた → 閲覧中の WS に通知。
+      this.broadcast({ type: "gone" });
+    }
+  }
+
+  /** created_at < (now - TTL) の版とその blob を削除し、latest を補正する。返り値=削除数。 */
+  pruneExpired(nowMs: number): number {
+    const cutoff = nowMs - this.ttlMs();
+    const expired = this.sql
+      .exec<{ hash: string }>("SELECT hash FROM versions WHERE created_at < ?", cutoff)
+      .toArray();
+    for (const { hash } of expired) {
+      // key プレフィックス `${hash}/` を範囲削除する。workerd の DO SQLite は LIKE の
+      // パターン長制限が小さく 64 桁 hash + `/%` が "pattern too complex" になるため、
+      // LIKE ではなく範囲比較を使う ('/' = 0x2F の次の文字が '0' = 0x30)。
+      this.sql.exec("DELETE FROM blobs WHERE key >= ? AND key < ?", `${hash}/`, `${hash}0`);
+      this.sql.exec("DELETE FROM versions WHERE hash = ?", hash);
+    }
+    // latest が消えていたら、残りの最新版に張り替える (無ければ latest を消す)。
+    const latest = this.getLatest();
+    if (latest && expired.some((e) => e.hash === latest)) {
+      const newest = this.sql
+        .exec<{ hash: string }>("SELECT hash FROM versions ORDER BY created_at DESC LIMIT 1")
+        .toArray();
+      if (newest.length > 0) this.setLatest(newest[0].hash);
+      else this.sql.exec("DELETE FROM meta WHERE key = 'latest'");
+    }
+    return expired.length;
   }
 
   private getLatest(): string | null {

@@ -38,6 +38,9 @@ SESSION_SOFT_LIMIT_BYTES = "52428800"
 MAX_VERSIONS = "20"
 # 画像バイト比率の警告閾値。超過で「画像を R2 へオフロード」suggestion。
 IMAGE_RATIO_WARN = "0.5"
+# 版の TTL (秒)。最後の publish からこの秒数で版を DO alarm が削除する (ephemeral
+# プレビュー)。デフォルト 600 = 10 分。0/空なら 600 にフォールバック。
+VERSION_TTL_SECONDS = "600"
 # プレビュー *配信* オリジン (control 面 ui-preview.ippoan.org とは別オリジン)。
 #
 # なぜ別オリジンか: 現代フレームワーク (Nuxt/Vite/React 等) は `<script type="module">`

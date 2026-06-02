@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { SELF } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { buildTarGz, file } from "./helpers/tar";
+import type { Env } from "../src/env";
 
 const BASE = "https://ui-preview.test";
 
@@ -147,6 +148,77 @@ describe("メトリクス / stats", () => {
     expect(stats.suggestions.map((s) => s.code)).toContain("prune_versions");
   });
 
+  it("TTL: 最後の publish から経過した版を pruneExpired が掃除する", async () => {
+    // v1 (古い) → v2 (新しい) を入れ、created_at を細工して TTL 判定を確かめる。
+    const created = (await (await putNew(await buildTarGz([file("index.html", "old")]))).json()) as {
+      session: string;
+      hash: string;
+    };
+    const session = created.session;
+    await SELF.fetch(`${BASE}/p/${session}`, {
+      method: "PUT",
+      body: await buildTarGz([file("index.html", "new")]),
+    });
+
+    const e = env as unknown as Env;
+    const id = e.PREVIEW_DO.idFromString(session);
+    const stub = e.PREVIEW_DO.get(id) as any;
+    const ttlMs = Number(e.VERSION_TTL_SECONDS ?? "600") * 1000;
+
+    await (runInDurableObject as any)(stub, async (instance: any) => {
+      const now = 1_000_000_000_000;
+      // v1 を「TTL より前」、v2 を「TTL 内」に created_at を書き換える。
+      instance.sql.exec(
+        "UPDATE versions SET created_at = ? WHERE hash = ?",
+        now - ttlMs - 60_000,
+        created.hash,
+      );
+      const others = instance.sql
+        .exec("SELECT hash FROM versions WHERE hash != ?", created.hash)
+        .toArray();
+      instance.sql.exec(
+        "UPDATE versions SET created_at = ? WHERE hash = ?",
+        now - 1000,
+        others[0].hash,
+      );
+
+      const removed = instance.pruneExpired(now);
+      expect(removed).toBe(1);
+      const remaining = instance.sql.exec("SELECT hash FROM versions").toArray();
+      expect(remaining.length).toBe(1);
+      expect(remaining[0].hash).toBe(others[0].hash);
+      // 古い版の blob も消えている (範囲クエリ。LIKE は workerd で長さ制限に当たる)。
+      const blobs = instance.sql
+        .exec(
+          "SELECT COUNT(*) AS c FROM blobs WHERE key >= ? AND key < ?",
+          `${created.hash}/`,
+          `${created.hash}0`,
+        )
+        .toArray();
+      expect(blobs[0].c).toBe(0);
+    });
+  });
+
+  it("TTL: 全版が期限切れなら session は空 (latest クリア)", async () => {
+    const created = (await (await putNew(await buildTarGz([file("index.html", "x")]))).json()) as {
+      session: string;
+    };
+    const session = created.session;
+    const e = env as unknown as Env;
+    const stub = e.PREVIEW_DO.get(e.PREVIEW_DO.idFromString(session)) as any;
+    const ttlMs = Number(e.VERSION_TTL_SECONDS ?? "600") * 1000;
+
+    await (runInDurableObject as any)(stub, async (instance: any) => {
+      const now = 2_000_000_000_000;
+      instance.sql.exec("UPDATE versions SET created_at = ?", now - ttlMs - 1000);
+      expect(instance.pruneExpired(now)).toBe(1);
+      expect(instance.sql.exec("SELECT COUNT(*) AS c FROM versions").toArray()[0].c).toBe(0);
+    });
+    // latest が消え 404。
+    const r = await SELF.fetch(`${BASE}/p/${session}/latest/`);
+    expect(r.status).toBe(404);
+  });
+
   it("session 合計がソフト上限超過で over_limit=true", async () => {
     // テスト bindings: SESSION_SOFT_LIMIT_BYTES=2048。3KB の版を入れる。
     const big = "x".repeat(3000);
@@ -158,29 +230,80 @@ describe("メトリクス / stats", () => {
 });
 
 describe("親ページ (iframe デモ)", () => {
+  const S = "a".repeat(64); // 有効な session 形式 (64 桁 hex)
+
   it("配信オリジンが親とクロスオリジンなら allow-same-origin 付き iframe を配信オリジンへ向ける", async () => {
     // 親は ui-preview.test、配信は delivery.test (cross-origin) → module を動かすため
     // allow-scripts allow-same-origin。
-    const res = await SELF.fetch(`${BASE}/?session=abc123`);
+    const res = await SELF.fetch(`${BASE}/?session=${S}`);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('sandbox="allow-scripts allow-same-origin"');
-    expect(html).toContain("https://delivery.test/p/abc123/latest/");
+    expect(html).toContain(`https://delivery.test/p/${S}/latest/`);
   });
 
   it("配信オリジンが親と同一ホストなら安全側で allow-same-origin を付けない", async () => {
     // delivery.test 上で親ページを開くと iframe も delivery.test (same-origin) になる
     // ため、sandbox 破りを防ぐべく allow-same-origin を外す。
-    const res = await SELF.fetch("https://delivery.test/?session=abc123");
+    const res = await SELF.fetch(`https://delivery.test/?session=${S}`);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).not.toContain("allow-same-origin");
   });
 
+  it("session 付き親ページはライブ更新スクリプト (WS + polling fallback) を含む", async () => {
+    const res = await SELF.fetch(`${BASE}/?session=${S}`);
+    const html = await res.text();
+    expect(html).toContain('id="pv"');
+    expect(html).toContain('id="live"');
+    expect(html).toContain("new WebSocket");
+    expect(html).toContain("startPolling"); // フォールバック polling
+    expect(html).toContain(", 3000)"); // poll 間隔
+    expect(html).toContain(S);
+  });
+
+  it("不正な session 形式は無効化され iframe を出さない (XSS 対策)", async () => {
+    const res = await SELF.fetch(`${BASE}/?session=${encodeURIComponent("</script><img src=x onerror=alert(1)>")}`);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).not.toContain("<img src=x onerror");
+    expect(html).not.toContain("<iframe");
+  });
+
   it("health チェック", async () => {
     const res = await SELF.fetch(`${BASE}/health`);
     expect(res.status).toBe(200);
     expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
+  });
+});
+
+describe("ライブ更新 WebSocket", () => {
+  it("接続直後に現在 latest を受け取り、再 publish で push される", async () => {
+    const created = (await (await putNew(await buildTarGz([file("index.html", "v1")]))).json()) as {
+      session: string;
+      hash: string;
+    };
+    const session = created.session;
+
+    const res = await SELF.fetch(`${BASE}/p/${session}/ws`, {
+      headers: { Upgrade: "websocket" },
+    });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    const got: any[] = [];
+    ws.accept();
+    ws.addEventListener("message", (e) => got.push(JSON.parse(e.data as string)));
+
+    // 接続直後に現在 latest が届く。
+    await new Promise((r) => setTimeout(r, 100));
+    expect(got.some((m) => m.type === "latest" && m.hash === created.hash)).toBe(true);
+
+    // 新版を publish → push される。
+    const v2 = (await (
+      await SELF.fetch(`${BASE}/p/${session}`, { method: "PUT", body: await buildTarGz([file("index.html", "v2")]) })
+    ).json()) as { hash: string };
+    await new Promise((r) => setTimeout(r, 100));
+    expect(got.some((m) => m.type === "latest" && m.hash === v2.hash)).toBe(true);
   });
 });
