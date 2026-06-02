@@ -230,38 +230,80 @@ describe("メトリクス / stats", () => {
 });
 
 describe("親ページ (iframe デモ)", () => {
+  const S = "a".repeat(64); // 有効な session 形式 (64 桁 hex)
+
   it("配信オリジンが親とクロスオリジンなら allow-same-origin 付き iframe を配信オリジンへ向ける", async () => {
     // 親は ui-preview.test、配信は delivery.test (cross-origin) → module を動かすため
     // allow-scripts allow-same-origin。
-    const res = await SELF.fetch(`${BASE}/?session=abc123`);
+    const res = await SELF.fetch(`${BASE}/?session=${S}`);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('sandbox="allow-scripts allow-same-origin"');
-    expect(html).toContain("https://delivery.test/p/abc123/latest/");
+    expect(html).toContain(`https://delivery.test/p/${S}/latest/`);
   });
 
   it("配信オリジンが親と同一ホストなら安全側で allow-same-origin を付けない", async () => {
     // delivery.test 上で親ページを開くと iframe も delivery.test (same-origin) になる
     // ため、sandbox 破りを防ぐべく allow-same-origin を外す。
-    const res = await SELF.fetch("https://delivery.test/?session=abc123");
+    const res = await SELF.fetch(`https://delivery.test/?session=${S}`);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).not.toContain("allow-same-origin");
   });
 
-  it("session 付き親ページはライブ自動リロードの poll スクリプトを含む", async () => {
-    const res = await SELF.fetch(`${BASE}/?session=abc123`);
+  it("session 付き親ページはライブ更新スクリプト (WS + polling fallback) を含む", async () => {
+    const res = await SELF.fetch(`${BASE}/?session=${S}`);
     const html = await res.text();
     expect(html).toContain('id="pv"');
     expect(html).toContain('id="live"');
-    expect(html).toContain("/p/abc123/stats");
-    expect(html).toContain("setInterval(poll, 3000)");
+    expect(html).toContain("new WebSocket");
+    expect(html).toContain("startPolling"); // フォールバック polling
+    expect(html).toContain(", 3000)"); // poll 間隔
+    expect(html).toContain(S);
+  });
+
+  it("不正な session 形式は無効化され iframe を出さない (XSS 対策)", async () => {
+    const res = await SELF.fetch(`${BASE}/?session=${encodeURIComponent("</script><img src=x onerror=alert(1)>")}`);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).not.toContain("<img src=x onerror");
+    expect(html).not.toContain("<iframe");
   });
 
   it("health チェック", async () => {
     const res = await SELF.fetch(`${BASE}/health`);
     expect(res.status).toBe(200);
     expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
+  });
+});
+
+describe("ライブ更新 WebSocket", () => {
+  it("接続直後に現在 latest を受け取り、再 publish で push される", async () => {
+    const created = (await (await putNew(await buildTarGz([file("index.html", "v1")]))).json()) as {
+      session: string;
+      hash: string;
+    };
+    const session = created.session;
+
+    const res = await SELF.fetch(`${BASE}/p/${session}/ws`, {
+      headers: { Upgrade: "websocket" },
+    });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    const got: any[] = [];
+    ws.accept();
+    ws.addEventListener("message", (e) => got.push(JSON.parse(e.data as string)));
+
+    // 接続直後に現在 latest が届く。
+    await new Promise((r) => setTimeout(r, 100));
+    expect(got.some((m) => m.type === "latest" && m.hash === created.hash)).toBe(true);
+
+    // 新版を publish → push される。
+    const v2 = (await (
+      await SELF.fetch(`${BASE}/p/${session}`, { method: "PUT", body: await buildTarGz([file("index.html", "v2")]) })
+    ).json()) as { hash: string };
+    await new Promise((r) => setTimeout(r, 100));
+    expect(got.some((m) => m.type === "latest" && m.hash === v2.hash)).toBe(true);
   });
 });

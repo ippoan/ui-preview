@@ -64,6 +64,11 @@ export class PreviewDO {
     if (req.method === "PUT" || req.method === "POST") {
       return this.handleUpload(req);
     }
+    // ライブ更新の WebSocket (親ページが latest 変化を push で受ける)。polling より
+    // request が圧倒的に少なく即時。Hibernatable WS なのでアイドル中は課金されない。
+    if (rest === "ws" && req.headers.get("Upgrade") === "websocket") {
+      return this.handleWs();
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       return text("method not allowed", 405);
     }
@@ -112,6 +117,49 @@ export class PreviewDO {
     return new URL(req.url).origin;
   }
 
+  // ─── ライブ更新 WebSocket (Hibernatable) ───────────────────────────────────
+
+  /** WS upgrade を受け、接続直後に現在の latest を 1 回送る (client の基準値)。 */
+  private async handleWs(): Promise<Response> {
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server); // hibernation 管理下に置く
+    const latest = this.getLatest();
+    if (latest) server.send(JSON.stringify({ type: "latest", hash: latest }));
+    await this.ensureAlarm(); // 閲覧中も TTL を効かせる
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** 接続中の全 WS に push する。 */
+  private broadcast(payload: unknown): void {
+    const msg = JSON.stringify(payload);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(msg);
+      } catch {
+        /* 切断済みは無視 */
+      }
+    }
+  }
+
+  // hibernation API: 受信はしない (push 専用) が、lifecycle handler は定義しておく。
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (message === "ping") {
+      try {
+        ws.send("pong");
+      } catch {
+        /* noop */
+      }
+    }
+  }
+  async webSocketClose(): Promise<void> {
+    /* per-socket state は持たないので掃除不要 */
+  }
+  async webSocketError(): Promise<void> {
+    /* noop */
+  }
+
   /** tar.gz 直 PUT を受けて展開・保存し、latest を更新する。 */
   private async handleUpload(req: Request): Promise<Response> {
     const th = thresholds(this.env);
@@ -136,6 +184,7 @@ export class PreviewDO {
     if (existing.length > 0) {
       this.setLatest(hash);
       await this.ensureAlarm();
+      this.broadcast({ type: "latest", hash });
       const v = existing[0];
       return json({
         session: this.session,
@@ -176,6 +225,7 @@ export class PreviewDO {
       this.setLatest(hash);
     });
     await this.ensureAlarm();
+    this.broadcast({ type: "latest", hash });
 
     return json({
       session: this.session,
@@ -271,6 +321,9 @@ export class PreviewDO {
     const minCreated = rem[0]?.m;
     if (minCreated != null) {
       await this.ctx.storage.setAlarm(minCreated + this.ttlMs());
+    } else {
+      // 全版が期限切れで消えた → 閲覧中の WS に通知。
+      this.broadcast({ type: "gone" });
     }
   }
 
