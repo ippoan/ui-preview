@@ -56,23 +56,36 @@ export default {
 };
 
 /**
- * 親ページ: sandbox iframe で preview を隔離表示する (Issue #1 PR ⑤ の最小実証)。
- * `sandbox="allow-scripts"` のみ — `allow-same-origin` を付けないので iframe は
- * opaque origin になり、中のスクリプトから親の cookie / localStorage に触れない。
- * `?session=...` を付けるとその session の latest を読み込む。
+ * 親ページ: iframe で preview を表示する。`?session=...` で latest を読み込む。
+ *
+ * 隔離方針:
+ *  - 配信オリジン (PREVIEW_ORIGIN) が親とクロスオリジンなら、iframe は
+ *    `allow-scripts allow-same-origin`。iframe は自分の real origin を持つので
+ *    `<script type="module">` が動き (Nuxt/Vite/React 等が hydration する)、
+ *    別オリジンゆえ親 DOM/cookie には届かない (cross-origin なら sandbox 破り不可)。
+ *  - 同一オリジンに退化した場合 (PREVIEW_ORIGIN 未設定など) は安全側で
+ *    `allow-scripts` のみ (opaque origin)。この場合 module は動かない。
  */
 function demoPage(url: URL, env: Env): Response {
   const session = url.searchParams.get("session");
-  const origin = env.PREVIEW_ORIGIN && env.PREVIEW_ORIGIN !== "" ? env.PREVIEW_ORIGIN : "";
+  const origin = env.PREVIEW_ORIGIN && env.PREVIEW_ORIGIN !== "" ? env.PREVIEW_ORIGIN.replace(/\/+$/, "") : "";
   const src = session ? `${origin}/p/${encodeURIComponent(session)}/latest/` : "";
+  // 配信オリジンが親 (このページのホスト) と別なら allow-same-origin を許可してよい。
+  let crossOrigin = false;
+  try {
+    crossOrigin = origin !== "" && new URL(origin).host !== url.host;
+  } catch {
+    crossOrigin = false;
+  }
+  const sandbox = crossOrigin ? "allow-scripts allow-same-origin" : "allow-scripts";
 
   const body = session
-    ? `<iframe class="frame" sandbox="allow-scripts" src="${escapeAttr(src)}"></iframe>`
+    ? `<iframe class="frame" sandbox="${sandbox}" src="${escapeAttr(src)}"></iframe>`
     : `<div class="hint">
          <p>静的 UI プレビュー配信基盤。tar.gz を <code>PUT /p/new</code> へ送ると
             <code>{ session, hash }</code> が返ります。</p>
          <p><code>?session=&lt;id&gt;</code> を付けて開くと、その session の最新版を
-            sandbox iframe (allow-same-origin なし = opaque origin) で表示します。</p>
+            iframe で表示します (配信は別オリジン <code>${escapeHtml(origin || "(同一オリジン)")}</code>)。</p>
        </div>`;
 
   const html = `<!doctype html>

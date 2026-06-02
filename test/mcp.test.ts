@@ -57,7 +57,8 @@ describe("MCP tools (create_preview / get_preview_stats)", () => {
   });
 
   it("previewOrigin は PREVIEW_ORIGIN 優先、無ければリクエスト元", () => {
-    expect(previewOrigin(E, "https://req.test/mcp")).toBe("https://req.test");
+    const noPo = { ...E, PREVIEW_ORIGIN: "" } as Env;
+    expect(previewOrigin(noPo, "https://req.test/mcp")).toBe("https://req.test");
     const withOrigin = { ...E, PREVIEW_ORIGIN: "https://preview.example/" } as Env;
     expect(previewOrigin(withOrigin, "https://req.test/mcp")).toBe("https://preview.example");
   });

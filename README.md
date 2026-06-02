@@ -101,22 +101,54 @@ UI_PREVIEW_BASE=https://ui-preview.ippoan.org \
 
 ## デプロイ先 / オリジン
 
-custom domain `https://ui-preview.ippoan.org` で配信する (`wrangler.toml` の
-`[[routes]]`。ref-files.ippoan.org と同じ ippoan.org ゾーン)。MCP は
-`https://ui-preview.ippoan.org/mcp`。
+| 面 | オリジン |
+|---|---|
+| control (親ページ / `PUT /p/*` / `/mcp` / `/stats`) | `https://ui-preview.ippoan.org` |
+| **プレビュー配信** | `https://ui-preview.m-tama-ramu.workers.dev` (`PREVIEW_ORIGIN`) |
 
-### オリジン分離について
+MCP は `https://ui-preview.ippoan.org/mcp`。`create_preview` / `PUT` の応答が返す
+`preview_url` / `latest_url` は **配信オリジン (workers.dev)** を指す。
 
-配信は本体と別オリジンにするのが設計意図 (cookie/storage 分離)。隔離は二層:
+### オリジン分離について (なぜ別オリジンか)
 
-1. プレビュー配信応答に `Content-Security-Policy: sandbox allow-scripts` を付与
-   (`src/do/preview-do.ts`) → 直接ナビゲーションでも opaque origin 化。
-2. 親ページは `sandbox="allow-scripts"` (allow-same-origin なし) の iframe で読む。
+現代フレームワーク (Nuxt / Vite / React 等) は `<script type="module">` を吐く。
+module は読み込み時に origin を使うため、`sandbox` (allow-same-origin なし =
+opaque origin) の iframe では同一ホストの module すら cross-origin 扱いで
+**ブロックされ hydration しない**。
 
-`ippoan.org` サブドメインは public suffix ではないため `Domain=.ippoan.org`
-cookie が *.ippoan.org 間で共有され得るが、上記 1 によりプレビュー内スクリプトは
-opaque origin で cookie を一切セット/参照できない。より強い分離が要るなら独立した
-登録ドメイン (別 registrable domain) か `workers.dev` (public suffix) に置く。
+そこで **配信を control とは別オリジンに分ける**:
+
+- 配信は `ui-preview.m-tama-ramu.workers.dev` (`workers.dev` は public suffix なので
+  `ippoan.org` とは別の登録ドメイン = 別オリジン。追加証明書も不要)。
+- 配信ホストの応答は **CSP sandbox を付けない** (`src/do/preview-do.ts` が Host で
+  判定) → module が動く。
+- 親ページの iframe は配信オリジンが親とクロスオリジンなら
+  `sandbox="allow-scripts allow-same-origin"` で開く。iframe は自分の real origin を
+  持つので module が動き、別オリジンゆえ親 DOM / cookie には届かない
+  (`allow-scripts`+`allow-same-origin` が危険なのは *同一オリジン* の時だけ)。
+
+control 面 (`ui-preview.ippoan.org`) で `/p/*` を直接開いた場合は、親と同一オリジン
+なので多層防御として CSP `sandbox allow-scripts` (opaque origin) を残す。
+
+> **より強い per-session 分離**が要るなら `{session}.ui-preview.ippoan.org` 等の
+> per-session サブドメインにする手もあるが、`*.ui-preview.ippoan.org` (2 段) は
+> Universal SSL の対象外で **Advanced Certificate (ACM) か Cloudflare for SaaS** が
+> 要る。現状は workers.dev 別オリジンで「control からの分離」を満たす方式を採る。
+
+### Nuxt / SPA フレームワークの注意 (deep path)
+
+配信は `…/p/{session}/latest/` という **deep path** 配下。Nuxt/Vite 既定の
+**絶対パス asset** (`/_nuxt/…`) は配信オリジンの root を指して 404 になる。静的生成時に
+base をその配信パスに合わせること:
+
+```sh
+# session を先に発行 (create_preview か空 PUT) してから
+NUXT_APP_BASE_URL="/p/$SESSION/latest/" npx nuxi generate
+# → asset 参照が /p/$SESSION/latest/_nuxt/… になり解決する
+```
+
+(Nuxt は `app.baseURL: './'` のような相対 base を `/` に正規化するため不可。)
+SSR (`.output/server`) は静的でないので非対応 — `nuxi generate` (SSG/SPA) を使う。
 
 ## 開発
 

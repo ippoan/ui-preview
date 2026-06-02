@@ -27,15 +27,18 @@ describe("PreviewDO 受信→展開→保存→配信", () => {
     expect(body.file_count).toBe(2);
     expect(body.deduped).toBe(false);
     expect(body.session).toMatch(/^[0-9a-f]+$/);
+    // URL は配信オリジン (PREVIEW_ORIGIN = https://delivery.test) を指す。
+    expect(body.preview_url.startsWith("https://delivery.test/")).toBe(true);
+    expect(body.latest_url.startsWith("https://delivery.test/")).toBe(true);
 
-    // 不変 URL (index.html) を配信。
+    // 不変 URL (index.html) を配信オリジンで配信。配信ホストでは module を動かす
+    // ため CSP sandbox を付けない。
     const idx = await SELF.fetch(body.preview_url);
     expect(idx.status).toBe(200);
     expect(idx.headers.get("content-type")).toContain("text/html");
     expect(idx.headers.get("cache-control")).toContain("immutable");
     expect(idx.headers.get("x-content-type-options")).toBe("nosniff");
-    // 直接ナビゲーションでも opaque origin 化する多層防御 CSP。
-    expect(idx.headers.get("content-security-policy")).toContain("sandbox");
+    expect(idx.headers.get("content-security-policy")).toBeNull();
     expect(await idx.text()).toBe("<h1>hello</h1>");
 
     // サブパス + 正しい MIME。
@@ -48,6 +51,12 @@ describe("PreviewDO 受信→展開→保存→配信", () => {
     expect(latest.status).toBe(200);
     expect(latest.headers.get("cache-control")).toBe("no-store");
     expect(await latest.text()).toBe("<h1>hello</h1>");
+
+    // control / custom domain (親と同一オリジン) で直接開いた場合は多層防御の
+    // CSP sandbox が付く。
+    const onControl = await SELF.fetch(`${BASE}/p/${body.session}/${body.hash}/`);
+    expect(onControl.status).toBe(200);
+    expect(onControl.headers.get("content-security-policy")).toContain("sandbox");
   });
 
   it("同一 hash の再アップロードは冪等 (deduped)", async () => {
@@ -148,14 +157,25 @@ describe("メトリクス / stats", () => {
   });
 });
 
-describe("親ページ (sandbox iframe デモ)", () => {
-  it("session 付きで allow-same-origin なしの iframe を出す", async () => {
+describe("親ページ (iframe デモ)", () => {
+  it("配信オリジンが親とクロスオリジンなら allow-same-origin 付き iframe を配信オリジンへ向ける", async () => {
+    // 親は ui-preview.test、配信は delivery.test (cross-origin) → module を動かすため
+    // allow-scripts allow-same-origin。
     const res = await SELF.fetch(`${BASE}/?session=abc123`);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('sandbox="allow-scripts allow-same-origin"');
+    expect(html).toContain("https://delivery.test/p/abc123/latest/");
+  });
+
+  it("配信オリジンが親と同一ホストなら安全側で allow-same-origin を付けない", async () => {
+    // delivery.test 上で親ページを開くと iframe も delivery.test (same-origin) になる
+    // ため、sandbox 破りを防ぐべく allow-same-origin を外す。
+    const res = await SELF.fetch("https://delivery.test/?session=abc123");
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).not.toContain("allow-same-origin");
-    expect(html).toContain("/p/abc123/latest/");
   });
 
   it("health チェック", async () => {
