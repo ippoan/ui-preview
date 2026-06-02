@@ -68,6 +68,11 @@ export class PreviewDO {
       return text("method not allowed", 405);
     }
 
+    // この request が「配信オリジン」(PREVIEW_ORIGIN のホスト) に来ているか。
+    // 配信ホストなら module を動かすため CSP sandbox を外す (隔離は別オリジンで担保)。
+    // control / custom domain (= 親ページと同一オリジン) なら CSP sandbox を残す。
+    const onDelivery = this.isDeliveryHost(url);
+
     if (rest === "" ) {
       // 版指定なし → latest にリダイレクト。
       return Response.redirect(new URL(`/p/${this.session}/latest/`, url).toString(), 302);
@@ -78,13 +83,31 @@ export class PreviewDO {
     if (rest === "latest" || rest.startsWith("latest/")) {
       const latest = this.getLatest();
       if (!latest) return text("no version yet", 404);
-      return this.serve(latest, stripPrefix(rest, "latest"), false);
+      return this.serve(latest, stripPrefix(rest, "latest"), false, onDelivery);
     }
     // それ以外: 先頭セグメント = hash, 残り = サブパス。
     const slash = rest.indexOf("/");
     const hash = slash < 0 ? rest : rest.slice(0, slash);
     const sub = slash < 0 ? "" : rest.slice(slash + 1);
-    return this.serve(hash, sub, true);
+    return this.serve(hash, sub, true, onDelivery);
+  }
+
+  /** request の host が PREVIEW_ORIGIN (配信オリジン) のホストと一致するか。 */
+  private isDeliveryHost(url: URL): boolean {
+    const po = this.env.PREVIEW_ORIGIN;
+    if (!po || po === "") return false;
+    try {
+      return new URL(po).host === url.host;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 配信オリジンの base URL (PREVIEW_ORIGIN 優先、無ければ request 元)。 */
+  private deliveryBase(req: Request): string {
+    const po = this.env.PREVIEW_ORIGIN;
+    if (po && po !== "") return po.replace(/\/+$/, "");
+    return new URL(req.url).origin;
   }
 
   /** tar.gz 直 PUT を受けて展開・保存し、latest を更新する。 */
@@ -162,7 +185,12 @@ export class PreviewDO {
     });
   }
 
-  private async serve(hash: string, sub: string, immutable: boolean): Promise<Response> {
+  private async serve(
+    hash: string,
+    sub: string,
+    immutable: boolean,
+    onDelivery: boolean,
+  ): Promise<Response> {
     const path = sub === "" ? "index.html" : sub;
     const blob = await this.store.get(`${hash}/${path}`);
     if (!blob) return text("not found", 404);
@@ -171,18 +199,23 @@ export class PreviewDO {
       "Content-Type": blob.contentType,
       // 拡張子由来の MIME を信頼させ、ブラウザの sniff を止める。
       "X-Content-Type-Options": "nosniff",
-      // 多層防御: 親ページの sandbox iframe を経由せず /p/* を直接ブラウザで開いた
-      // 場合でも opaque origin になるよう、応答自体に CSP sandbox を付ける。
-      // `allow-scripts` のみ (= allow-same-origin なし) なので配信オリジンの
-      // cookie/storage には触れず、デモ iframe (sandbox="allow-scripts") と隔離が揃う。
-      // source 制限ディレクティブは置かない (default-src 等を入れると opaque origin
-      // 下で自分の相対アセットまで弾いてしまうため) — 隔離は origin opacity で担う。
-      "Content-Security-Policy": "sandbox allow-scripts",
       // 配信オリジンは認証 cookie / 秘密 binding を一切持たない (Issue #1)。
       "Cache-Control": immutable
         ? "public, max-age=31536000, immutable" // 不変 URL は積極キャッシュ
         : "no-store", // latest は stale させない
     });
+    if (!onDelivery) {
+      // control / custom domain (親ページと同一オリジン) で直接開かれた場合の多層防御:
+      // 応答自体を opaque origin 化して、配信オリジンの cookie/storage に触れさせない。
+      // `allow-scripts` のみ (allow-same-origin なし)。source 制限は置かない
+      // (default-src 等は opaque origin 下で相対アセットまで弾くため)。
+      //
+      // 配信オリジン (PREVIEW_ORIGIN のホスト) では CSP sandbox を付けない: opaque
+      // origin だと `<script type="module">` が読み込めず現代フレームワークが
+      // hydration しないため。隔離は「親と別オリジンである事」で担保し、iframe は
+      // allow-scripts allow-same-origin で開く (cross-origin なら sandbox 破り不可)。
+      headers.set("Content-Security-Policy", "sandbox allow-scripts");
+    }
     return new Response(blob.bytes, { headers });
   }
 
@@ -230,11 +263,11 @@ export class PreviewDO {
   }
 
   private previewUrl(req: Request, hash: string): string {
-    return new URL(`/p/${this.session}/${hash}/`, req.url).toString();
+    return `${this.deliveryBase(req)}/p/${this.session}/${hash}/`;
   }
 
   private latestUrl(req: Request): string {
-    return new URL(`/p/${this.session}/latest/`, req.url).toString();
+    return `${this.deliveryBase(req)}/p/${this.session}/latest/`;
   }
 }
 

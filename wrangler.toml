@@ -32,10 +32,19 @@ SESSION_SOFT_LIMIT_BYTES = "52428800"
 MAX_VERSIONS = "20"
 # 画像バイト比率の警告閾値。超過で「画像を R2 へオフロード」suggestion。
 IMAGE_RATIO_WARN = "0.5"
-# 親ページ (sandbox iframe デモ) が preview を読み込むオリジン。空なら同一 worker
-# オリジンから配信する (sandbox 属性で opaque origin 化されるため隔離は成立する)。
-# 本番では cookie 食い込み回避のため独立ドメイン / 別 workers.dev を入れるのが堅い。
-PREVIEW_ORIGIN = ""
+# プレビュー *配信* オリジン (control 面 ui-preview.ippoan.org とは別オリジン)。
+#
+# なぜ別オリジンか: 現代フレームワーク (Nuxt/Vite/React 等) は `<script type="module">`
+# を吐く。module は読み込み時に origin を使うため、`sandbox` (allow-same-origin なし
+# = opaque origin) の中では同一ホストの module すら cross-origin 扱いでブロックされ、
+# hydration しない。そこで配信を別オリジンに分け、iframe を allow-scripts
+# allow-same-origin (cross-origin なら安全。同一オリジン時のみ sandbox 破りが起きる)
+# にして module を動かしつつ、隔離は「別オリジンである事」で担保する。
+#
+# workers.dev は ippoan.org と別の登録ドメイン (public suffix) なので、追加証明書
+# 無しで別オリジンを得られる。配信ホストでの応答は CSP sandbox を外す
+# (src/do/preview-do.ts が Host で判定)。空なら同一オリジン配信 + CSP sandbox に退化。
+PREVIEW_ORIGIN = "https://ui-preview.m-tama-ramu.workers.dev"
 
 # ─── Durable Object: 1 session = 1 DO (Issue #1 名前空間設計) ────────────────
 # session = DO id。版ごとの blob (SQLite storage) と latest ポインタ・メトリクスを
@@ -48,16 +57,12 @@ class_name = "PreviewDO"
 tag = "v1"
 new_sqlite_classes = ["PreviewDO"]
 
-# Custom domain。`wrangler deploy` で ippoan.org ゾーンに DNS record + route を
-# 自動生成する (ref-files.ippoan.org と同じ account / ゾーン)。
+# Custom domain = control 面 (親ページ / PUT / MCP / stats)。`wrangler deploy` で
+# ippoan.org ゾーンに DNS record + route を自動生成する (ref-files と同じ account)。
 #
-# 注意 (Issue #1 テスト計画): ippoan.org サブドメインは public suffix ではないので
-# `Domain=.ippoan.org` cookie が *.ippoan.org 間で共有され得る ("食い込み")。
-# ただしプレビュー配信応答には `Content-Security-Policy: sandbox` を付与し
-# (src/do/preview-do.ts)、親ページも `sandbox="allow-scripts"` (allow-same-origin
-# なし) の iframe で読むため、プレビュー内スクリプトは opaque origin に隔離され
-# cookie を一切セット/参照できない。より強い分離が要るなら独立した登録ドメイン
-# (別 registrable domain) か workers.dev (public suffix) に置く。
+# プレビュー *配信* は別オリジン (PREVIEW_ORIGIN = ui-preview.m-tama-ramu.workers.dev)
+# で行う。理由と隔離モデルは上の [vars] PREVIEW_ORIGIN コメント参照。workers.dev は
+# 既定で同一 worker に向くので追加 route / 証明書は不要。
 [[routes]]
 pattern = "ui-preview.ippoan.org"
 custom_domain = true

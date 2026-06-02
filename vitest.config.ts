@@ -38,7 +38,8 @@ export default defineWorkersConfig({
             SESSION_SOFT_LIMIT_BYTES: "2048",
             MAX_VERSIONS: "2",
             IMAGE_RATIO_WARN: "0.5",
-            PREVIEW_ORIGIN: "",
+            // 別オリジン配信のテスト用に control (ui-preview.test) と異なる配信ホスト。
+            PREVIEW_ORIGIN: "https://delivery.test",
           },
         },
       },
