@@ -20,7 +20,12 @@ DO ベースの静的 UI プレビュー配信基盤 (tar.gz 直 PUT → 展開 
 | `src/lib/extract.ts` | 展開ガード3点 (traversal/MIME/特殊エントリ拒否) |
 | `src/lib/blob-store.ts` | `BlobStore` 抽象 + `SqliteBlobStore` (R2 差し替えポイント) |
 | `src/lib/metrics.ts` | `evaluateStats` (status/suggestions[]) |
+| `src/mcp/tools.ts` | MCP ツールの純粋ロジック (pool で実 DO テスト) |
+| `src/mcp/server.ts` | `createWorkerMcp` 配線 (`/mcp` 到達時のみ遅延 import) |
 | `src/env.ts` | binding + 閾値 (vars から数値化) |
+
+`@ippoan/mcp-cf-workers` は GitHub Packages 公開 (public でも npm read に token 要)。
+CI は `npm_scope: '@ippoan'` で install。ローカルは PAT か clone の file: link。
 
 ## ビルド / テスト
 
