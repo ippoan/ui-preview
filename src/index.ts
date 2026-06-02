@@ -4,6 +4,7 @@
  * 役割は薄い: request を session (= DO id) で振り分けて PreviewDO に委譲するだけ。
  * 実体 (受信 / 展開 / 保存 / 配信 / メトリクス) はすべて DO 側にある。
  *
+ *   POST /mcp              … MCP ツール (create_preview / get_preview_stats)
  *   PUT  /p/new            … 新規 session を採番して 1 版目を保存
  *   PUT  /p/{session}      … 既存 session に新しい版を追加
  *   GET  /p/{session}/...  … 版を配信 / latest / stats
@@ -20,6 +21,12 @@ export default {
     const path = url.pathname;
 
     if (path === "/" || path === "") return demoPage(url, env);
+    if (path === "/mcp") {
+      // MCP SDK (+ ajv) は重く workers-pool テスト loader とも相性が悪いので、
+      // /mcp が叩かれた時だけ遅延ロードする (ホットパス・非 MCP テストに乗せない)。
+      const { handleMcp } = await import("./mcp/server");
+      return handleMcp(req, env);
+    }
     if (path === "/health") {
       return new Response(JSON.stringify({ ok: true }), {
         headers: { "Content-Type": "application/json; charset=utf-8" },

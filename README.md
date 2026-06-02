@@ -26,6 +26,7 @@ CCoW(信頼境界) で tsx → SSR → 静的成果物(html/css/js)
 | `GET /p/{session}/{hash}/...` | 不変 URL。content hash 単位の版を配信 (`immutable` cache) |
 | `GET /p/{session}/latest/...` | 最新版を配信 (`no-store`。人間は開きっぱなしで reload) |
 | `GET /p/{session}/stats` | 版メトリクス + `status` / `suggestions[]` |
+| `POST /mcp` | MCP ツール (`create_preview` / `get_preview_stats`) |
 | `GET /?session={id}` | sandbox iframe で latest を隔離表示する親ページ (デモ) |
 | `GET /health` | ヘルスチェック |
 
@@ -55,6 +56,22 @@ DO が版ごとに `size_bytes` / `file_count` / `created_at` / `image_bytes` �
 | `IMAGE_RATIO_WARN` | 0.5 | `image_offload` (画像を R2 へ) |
 | `MAX_VERSIONS` | 20 | `prune_versions` (latest 以外を TTL 削除) |
 
+## MCP ツール
+
+`POST /mcp` で MCP (stateless Streamable HTTP) を提供する。`@ippoan/mcp-cf-workers`
+の `createWorkerMcp` を使用 (`src/mcp/server.ts`)。実ロジックは `src/mcp/tools.ts`。
+
+- `create_preview(session?)` — DO 直 PUT 先 (`upload_url`) と `session` を発行。
+  `session` 省略で新規採番。返ってきた `upload_url` に tar.gz を直 PUT する
+  (`curl -X PUT --data-binary @bundle.tar.gz <upload_url>`)。`hash` / `size_bytes` /
+  `file_count` / `over_limit` / `preview_url` は **PUT の応答**が返す (tar 本体は
+  MCP を経由させず token 浪費を避ける)。
+- `get_preview_stats(session)` — 版メトリクス + `status` / `suggestions[]`。
+
+> SDK (+ ajv) は workers-pool のテスト loader と相性が悪いため、`/mcp` transport は
+> `index.ts` から到達時のみ遅延 import され、テストは `src/mcp/tools.ts` を実 DO
+> 相手に直接検証する (ref-files-worker と同じ方針)。
+
 ## 保存層の差し替え
 
 `BlobStore` 抽象 (`src/lib/blob-store.ts`) を最初から 1 枚噛ませてある。v1 は
@@ -83,6 +100,6 @@ npm run dev         # wrangler dev
 - [x] ② DO 本体: 受信→展開→SQLite 保存→fetch 配信
 - [x] ③ 展開ガード3点
 - [x] (部分) ⑤ sandbox iframe 埋め込みデモ
-- [ ] ④ MCP ツール: `create_preview` / `get_preview_stats`
+- [x] ④ MCP ツール: `create_preview` / `get_preview_stats`
 - [ ] ⑥ CCoW 側ワークフロー配線 (tsx→SSR→tar→DO PUT→preview_url)
 - [ ] (後続) R2BlobStore / 掃除・TTL / E2E・visual regression
