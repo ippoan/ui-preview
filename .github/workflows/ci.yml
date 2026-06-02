@@ -1,7 +1,8 @@
 name: CI
 
 # 他 ippoan worker repo と同じ frontend-ci.yml caller pattern。
-# PR で staging deploy、tag push で prod deploy が走る。
+# Single-env 運用: staging = prod。staging 専用 URL は持たず ui-preview 1 本立てで、
+# PR merge (push: main) も tag push も同じ `wrangler deploy` で同一 worker に出す。
 
 on:
   push:
@@ -28,6 +29,8 @@ jobs:
       typecheck_command: 'npx tsc --noEmit'
       has_tests: true
       post_install_script: 'npx wrangler types'
+      # Single-env (staging = prod)。staging / release どちらも同じ ui-preview
+      # worker へ deploy する (別 env や --env staging は持たない)。
       deploy_staging_script: 'npx wrangler deploy'
       deploy_release_script: 'npx wrangler deploy'
     secrets: inherit
