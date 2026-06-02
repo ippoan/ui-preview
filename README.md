@@ -1,0 +1,88 @@
+# ui-preview
+
+DO ベースの静的 UI プレビュー配信基盤。CCoW / 手書きで生成した UI (tsx) を SSR して
+できた静的成果物 (html/css/js) を、人間が **目視で確認** するためのプレビュー配信を
+Cloudflare Durable Object (DO) 単体で完結させる。R2 / Workflow は初期は持たない。
+
+> 設計の全体像と判断の経緯は [Issue #1](https://github.com/ippoan/ui-preview/issues/1) を参照。
+
+## 全体フロー
+
+```
+CCoW(信頼境界) で tsx → SSR → 静的成果物(html/css/js)
+   ↓ tar.gz 1本にまとめる
+   ↓ DO へ直接 PUT (presigned/R2/Workflow なし)
+   ↓ DO 内で展開(ガード付き) → SQLite storage に保存
+   ↓ DO の fetch() が配信 (本体と別オリジン / 認証 cookie・秘密 binding なし)
+   ↓ 親ページ: sandbox iframe (allow-scripts / allow-same-origin なし) で表示
+```
+
+## エンドポイント
+
+| メソッド / パス | 役割 |
+|---|---|
+| `PUT /p/new` | 新規 session を採番して 1 版目を保存。`{ session, hash, size_bytes, file_count, over_limit, preview_url, latest_url }` を返す |
+| `PUT /p/{session}` | 既存 session に新しい版を追加 |
+| `GET /p/{session}/{hash}/...` | 不変 URL。content hash 単位の版を配信 (`immutable` cache) |
+| `GET /p/{session}/latest/...` | 最新版を配信 (`no-store`。人間は開きっぱなしで reload) |
+| `GET /p/{session}/stats` | 版メトリクス + `status` / `suggestions[]` |
+| `GET /?session={id}` | sandbox iframe で latest を隔離表示する親ページ (デモ) |
+| `GET /health` | ヘルスチェック |
+
+- `session` = DO id (`PUT /p/new` がサーバ発行)。CCoW の session id には依存しない。
+- `hash` = tar.gz 生バイトの SHA-256。同一 hash の再 PUT は冪等 (再展開せず latest だけ張り替え)。
+- `session` はキャッシュキーにしない。不変 URL `/{hash}/` を積極キャッシュ、`/latest/` は
+  `no-store` で stale 回避。
+
+## 展開ガード3点
+
+DO 内 (`src/lib/extract.ts`) で展開時に強制する:
+
+1. **path traversal 除去** — `../` / 絶対パス / NUL / `\` を含むエントリを拒否 (422)
+2. **Content-Type 再付与** — tar の値を信じず拡張子から MIME を引き直す (`src/lib/mime.ts`)
+3. **symlink・特殊エントリ拒否** — 通常ファイル / ディレクトリ以外 (symlink/hardlink/device/fifo) を拒否
+
+## メトリクス駆動の改善提案
+
+DO が版ごとに `size_bytes` / `file_count` / `created_at` / `image_bytes` を持ち、
+`stats` が生値 + 評価結果 (`status: ok|warn|critical` と `suggestions[]`) を返す
+(`src/lib/metrics.ts`)。閾値は wrangler.toml の `[vars]` で設定可能:
+
+| var | 既定 | 超過時の suggestion |
+|---|---|---|
+| `MAX_TAR_BYTES` | 25 MiB | (PUT を 413 で拒否) |
+| `SESSION_SOFT_LIMIT_BYTES` | 50 MiB | `session_over_limit` (古い版を掃除) |
+| `IMAGE_RATIO_WARN` | 0.5 | `image_offload` (画像を R2 へ) |
+| `MAX_VERSIONS` | 20 | `prune_versions` (latest 以外を TTL 削除) |
+
+## 保存層の差し替え
+
+`BlobStore` 抽象 (`src/lib/blob-store.ts`) を最初から 1 枚噛ませてある。v1 は
+`SqliteBlobStore` (DO の SQLite storage 直書き) のみ。後付けで `R2BlobStore` を足し、
+展開時にエントリ単位で振り分ければ (テキスト系=SQLite / `image/*`=R2) 画像だけ R2 へ流せる。
+
+## オリジン分離について
+
+配信は本体と別オリジンにするのが設計意図 (cookie/storage 分離)。骨組み段階では
+workers.dev 既定オリジンから配信しつつ、親ページの sandbox iframe を
+`allow-same-origin` なしにして opaque origin 化で隔離を成立させている。本番では
+`PREVIEW_ORIGIN` に独立ドメイン / 別 workers.dev を入れて二層で守るのが堅い。
+
+## 開発
+
+```sh
+npm install
+npm run typecheck   # tsc --noEmit
+npm test            # vitest (workerd 上で DO 経由まで実行)
+npm run dev         # wrangler dev
+```
+
+## ロードマップ (Issue #1 PR 分割)
+
+- [x] ① repo 初期化 + DO 骨組み + 別オリジン疎通
+- [x] ② DO 本体: 受信→展開→SQLite 保存→fetch 配信
+- [x] ③ 展開ガード3点
+- [x] (部分) ⑤ sandbox iframe 埋め込みデモ
+- [ ] ④ MCP ツール: `create_preview` / `get_preview_stats`
+- [ ] ⑥ CCoW 側ワークフロー配線 (tsx→SSR→tar→DO PUT→preview_url)
+- [ ] (後続) R2BlobStore / 掃除・TTL / E2E・visual regression

@@ -1,0 +1,56 @@
+name = "ui-preview"
+main = "src/index.ts"
+# DecompressionStream / crypto.subtle / SqlStorage はすべて標準 Workers API なので
+# nodejs_compat は本来不要だが、将来 image 系オフロード (R2BlobStore) で Node 互換が
+# 要るケースに備えて閾値以降の compat date に固定しておく。ref-files-worker と同期。
+compatibility_date = "2025-05-01"
+compatibility_flags = ["nodejs_compat"]
+# 他 ippoan worker と同じアカウント。
+account_id = "24b45709d060d957340180e995f0d373"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+# ─── Secrets ────────────────────────────────────────────────────────────────
+# 配信オリジンは認証 cookie / 秘密 binding を一切持たない設計 (Issue #1)。
+# このリポジトリは secret を必要としないが、ci-workflows の secret-verify
+# (GCP Secret Manager 突合) が監査可能なよう、空リストを明示宣言する。
+[secrets]
+required = []
+
+# ─── メトリクス駆動の閾値 (Issue #1「運用の肝」) ──────────────────────────────
+# ハードコードせず vars で上書き可能にする。初期値は緩め。get_preview_stats /
+# stats エンドポイントの status / suggestions[] 判定入力になる。
+[vars]
+# DO 直 PUT 1 本あたりの tar.gz 上限。超過は 413 で弾く (DO の body / CPU 上限の
+# 手前で止める安全弁)。25 MiB。
+MAX_TAR_BYTES = "26214400"
+# session (= 1 DO) 合計サイズのソフト上限。超過で「古い版を掃除」suggestion。50 MiB。
+SESSION_SOFT_LIMIT_BYTES = "52428800"
+# 保持版数のソフト上限。超過で「latest 以外を TTL 削除」suggestion。
+MAX_VERSIONS = "20"
+# 画像バイト比率の警告閾値。超過で「画像を R2 へオフロード」suggestion。
+IMAGE_RATIO_WARN = "0.5"
+# 親ページ (sandbox iframe デモ) が preview を読み込むオリジン。空なら同一 worker
+# オリジンから配信する (sandbox 属性で opaque origin 化されるため隔離は成立する)。
+# 本番では cookie 食い込み回避のため独立ドメイン / 別 workers.dev を入れるのが堅い。
+PREVIEW_ORIGIN = ""
+
+# ─── Durable Object: 1 session = 1 DO (Issue #1 名前空間設計) ────────────────
+# session = DO id。版ごとの blob (SQLite storage) と latest ポインタ・メトリクスを
+# 直列・アトミックに保持する。
+[[durable_objects.bindings]]
+name = "PREVIEW_DO"
+class_name = "PreviewDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PreviewDO"]
+
+# 本番のオリジン分離 (本体と別オリジン) は custom domain / 専用 workers.dev を
+# 後続で割り当てる。骨組み段階では workers.dev 既定オリジン + sandbox iframe で
+# 隔離を実証する (Issue #1 PR ⑤)。
+# [[routes]]
+# pattern = "ui-preview.example.org"
+# custom_domain = true
