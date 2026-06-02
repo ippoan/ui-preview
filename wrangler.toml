@@ -8,6 +8,12 @@ compatibility_flags = ["nodejs_compat"]
 # 他 ippoan worker と同じアカウント。
 account_id = "24b45709d060d957340180e995f0d373"
 
+# workers.dev サブドメイン (ui-preview.m-tama-ramu.workers.dev) を明示的に有効化する。
+# これは control とは別オリジンの **プレビュー配信先** (PREVIEW_ORIGIN)。custom_domain
+# を追加した deploy 以降 workers.dev preview が無効化され `error code: 1042` で配信不能に
+# なっていたため、明示 true で再有効化する。
+workers_dev = true
+
 [observability]
 enabled = true
 head_sampling_rate = 1
