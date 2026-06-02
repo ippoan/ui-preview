@@ -72,6 +72,27 @@ DO が版ごとに `size_bytes` / `file_count` / `created_at` / `image_bytes` �
 > `index.ts` から到達時のみ遅延 import され、テストは `src/mcp/tools.ts` を実 DO
 > 相手に直接検証する (ref-files-worker と同じ方針)。
 
+## CCoW から publish する
+
+`scripts/publish-preview.mjs` が「ビルド済み静的成果物 → tar.gz → DO 直 PUT →
+preview_url」を担う (Issue #1 ⑥)。`tsx → SSR/ビルド` の部分は framework 依存なので
+呼び出し側の責務。
+
+```sh
+# 1. CCoW (Node) で tsx を SSR / ビルドして静的成果物を ./dist に出す (例)
+#    React なら renderToStaticMarkup、Nuxt/Vite なら通常の build 等。
+node ssr-build.mjs            # → ./dist/index.html, ./dist/assets/*
+
+# 2. tar.gz にして DO へ直 PUT し、preview_url (latest) を得る
+UI_PREVIEW_BASE=https://ui-preview.example.workers.dev \
+  npm run publish-preview -- ./dist
+# stdout に latest_url、stderr に session/hash/size を出す。
+# 既存 session に新版を足すなら --session <id>。中身確認だけなら --dry-run。
+```
+
+人間はその `latest_url` を sandbox iframe (親ページ `/?session=<id>`) で開きっぱなしに
+し、再 publish のたびにリロードして目視確認する。
+
 ## 保存層の差し替え
 
 `BlobStore` 抽象 (`src/lib/blob-store.ts`) を最初から 1 枚噛ませてある。v1 は
@@ -101,5 +122,5 @@ npm run dev         # wrangler dev
 - [x] ③ 展開ガード3点
 - [x] (部分) ⑤ sandbox iframe 埋め込みデモ
 - [x] ④ MCP ツール: `create_preview` / `get_preview_stats`
-- [ ] ⑥ CCoW 側ワークフロー配線 (tsx→SSR→tar→DO PUT→preview_url)
+- [x] ⑥ CCoW 側ワークフロー配線 (tsx→SSR→tar→DO PUT→preview_url)
 - [ ] (後続) R2BlobStore / 掃除・TTL / E2E・visual regression
