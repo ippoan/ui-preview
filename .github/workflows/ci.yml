@@ -1,0 +1,33 @@
+name: CI
+
+# 他 ippoan worker repo と同じ frontend-ci.yml caller pattern。
+# PR で staging deploy、tag push で prod deploy が走る。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+# frontend-ci.yml は内蔵 auto-merge / secret-verify を持つため
+# top-level で contents:write + pull-requests:write + id-token:write が必須
+# (ci-workflows/CLAUDE.md "Option A" 参照)。
+permissions:
+  contents: write
+  pull-requests: write
+  packages: read
+  id-token: write
+
+jobs:
+  ci:
+    uses: ippoan/ci-workflows/.github/workflows/frontend-ci.yml@main
+    with:
+      project_type: worker
+      install_command: 'npm install'
+      typecheck_command: 'npx tsc --noEmit'
+      has_tests: true
+      post_install_script: 'npx wrangler types'
+      deploy_staging_script: 'npx wrangler deploy'
+      deploy_release_script: 'npx wrangler deploy'
+    secrets: inherit
