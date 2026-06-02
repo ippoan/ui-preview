@@ -23,6 +23,7 @@ DO ベースの静的 UI プレビュー配信基盤 (tar.gz 直 PUT → 展開 
 | `src/mcp/tools.ts` | MCP ツールの純粋ロジック (pool で実 DO テスト) |
 | `src/mcp/server.ts` | `createWorkerMcp` 配線 (`/mcp` 到達時のみ遅延 import) |
 | `src/env.ts` | binding + 閾値 (vars から数値化) |
+| `scripts/publish-preview.mjs` | CCoW 側: 静的成果物 → tar.gz → DO 直 PUT → preview_url |
 
 `@ippoan/mcp-cf-workers` は GitHub Packages 公開 (public でも npm read に token 要)。
 CI は `npm_scope: '@ippoan'` で install。ローカルは PAT か clone の file: link。
