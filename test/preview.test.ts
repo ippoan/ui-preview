@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { SELF } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { buildTarGz, file } from "./helpers/tar";
+import type { Env } from "../src/env";
 
 const BASE = "https://ui-preview.test";
 
@@ -147,6 +148,77 @@ describe("メトリクス / stats", () => {
     expect(stats.suggestions.map((s) => s.code)).toContain("prune_versions");
   });
 
+  it("TTL: 最後の publish から経過した版を pruneExpired が掃除する", async () => {
+    // v1 (古い) → v2 (新しい) を入れ、created_at を細工して TTL 判定を確かめる。
+    const created = (await (await putNew(await buildTarGz([file("index.html", "old")]))).json()) as {
+      session: string;
+      hash: string;
+    };
+    const session = created.session;
+    await SELF.fetch(`${BASE}/p/${session}`, {
+      method: "PUT",
+      body: await buildTarGz([file("index.html", "new")]),
+    });
+
+    const e = env as unknown as Env;
+    const id = e.PREVIEW_DO.idFromString(session);
+    const stub = e.PREVIEW_DO.get(id) as any;
+    const ttlMs = Number(e.VERSION_TTL_SECONDS ?? "600") * 1000;
+
+    await (runInDurableObject as any)(stub, async (instance: any) => {
+      const now = 1_000_000_000_000;
+      // v1 を「TTL より前」、v2 を「TTL 内」に created_at を書き換える。
+      instance.sql.exec(
+        "UPDATE versions SET created_at = ? WHERE hash = ?",
+        now - ttlMs - 60_000,
+        created.hash,
+      );
+      const others = instance.sql
+        .exec("SELECT hash FROM versions WHERE hash != ?", created.hash)
+        .toArray();
+      instance.sql.exec(
+        "UPDATE versions SET created_at = ? WHERE hash = ?",
+        now - 1000,
+        others[0].hash,
+      );
+
+      const removed = instance.pruneExpired(now);
+      expect(removed).toBe(1);
+      const remaining = instance.sql.exec("SELECT hash FROM versions").toArray();
+      expect(remaining.length).toBe(1);
+      expect(remaining[0].hash).toBe(others[0].hash);
+      // 古い版の blob も消えている (範囲クエリ。LIKE は workerd で長さ制限に当たる)。
+      const blobs = instance.sql
+        .exec(
+          "SELECT COUNT(*) AS c FROM blobs WHERE key >= ? AND key < ?",
+          `${created.hash}/`,
+          `${created.hash}0`,
+        )
+        .toArray();
+      expect(blobs[0].c).toBe(0);
+    });
+  });
+
+  it("TTL: 全版が期限切れなら session は空 (latest クリア)", async () => {
+    const created = (await (await putNew(await buildTarGz([file("index.html", "x")]))).json()) as {
+      session: string;
+    };
+    const session = created.session;
+    const e = env as unknown as Env;
+    const stub = e.PREVIEW_DO.get(e.PREVIEW_DO.idFromString(session)) as any;
+    const ttlMs = Number(e.VERSION_TTL_SECONDS ?? "600") * 1000;
+
+    await (runInDurableObject as any)(stub, async (instance: any) => {
+      const now = 2_000_000_000_000;
+      instance.sql.exec("UPDATE versions SET created_at = ?", now - ttlMs - 1000);
+      expect(instance.pruneExpired(now)).toBe(1);
+      expect(instance.sql.exec("SELECT COUNT(*) AS c FROM versions").toArray()[0].c).toBe(0);
+    });
+    // latest が消え 404。
+    const r = await SELF.fetch(`${BASE}/p/${session}/latest/`);
+    expect(r.status).toBe(404);
+  });
+
   it("session 合計がソフト上限超過で over_limit=true", async () => {
     // テスト bindings: SESSION_SOFT_LIMIT_BYTES=2048。3KB の版を入れる。
     const big = "x".repeat(3000);
@@ -176,6 +248,15 @@ describe("親ページ (iframe デモ)", () => {
     const html = await res.text();
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).not.toContain("allow-same-origin");
+  });
+
+  it("session 付き親ページはライブ自動リロードの poll スクリプトを含む", async () => {
+    const res = await SELF.fetch(`${BASE}/?session=abc123`);
+    const html = await res.text();
+    expect(html).toContain('id="pv"');
+    expect(html).toContain('id="live"');
+    expect(html).toContain("/p/abc123/stats");
+    expect(html).toContain("setInterval(poll, 3000)");
   });
 
   it("health チェック", async () => {

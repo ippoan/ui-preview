@@ -12,6 +12,7 @@ export interface Env {
   SESSION_SOFT_LIMIT_BYTES?: string;
   MAX_VERSIONS?: string;
   IMAGE_RATIO_WARN?: string;
+  VERSION_TTL_SECONDS?: string;
 
   // 親ページ (iframe デモ) が preview を読み込むオリジン。空 = 同一オリジン。
   PREVIEW_ORIGIN?: string;
@@ -26,6 +27,8 @@ export interface Thresholds {
   maxVersions: number;
   /** 画像バイト比率の警告閾値 (0..1)。 */
   imageRatioWarn: number;
+  /** 版の TTL (秒)。最後の publish からこの秒数経過した版を alarm で削除する。 */
+  ttlSeconds: number;
 }
 
 const DEFAULTS: Thresholds = {
@@ -33,6 +36,7 @@ const DEFAULTS: Thresholds = {
   sessionSoftLimitBytes: 50 * 1024 * 1024,
   maxVersions: 20,
   imageRatioWarn: 0.5,
+  ttlSeconds: 600, // 10 分
 };
 
 function num(raw: string | undefined, fallback: number): number {
@@ -47,5 +51,6 @@ export function thresholds(env: Env): Thresholds {
     sessionSoftLimitBytes: num(env.SESSION_SOFT_LIMIT_BYTES, DEFAULTS.sessionSoftLimitBytes),
     maxVersions: num(env.MAX_VERSIONS, DEFAULTS.maxVersions),
     imageRatioWarn: num(env.IMAGE_RATIO_WARN, DEFAULTS.imageRatioWarn),
+    ttlSeconds: num(env.VERSION_TTL_SECONDS, DEFAULTS.ttlSeconds),
   };
 }

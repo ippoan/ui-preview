@@ -79,8 +79,41 @@ function demoPage(url: URL, env: Env): Response {
   }
   const sandbox = crossOrigin ? "allow-scripts allow-same-origin" : "allow-scripts";
 
+  // ライブ自動リロード: 親 (control 同一オリジン) が /p/{session}/stats を 3 秒ごとに
+  // poll し、latest hash が変わったら iframe の src を貼り替えて最新版に更新する。
+  // iframe は別オリジンなので contentWindow.reload() は不可 → src 差し替えで更新する。
+  const liveScript = session
+    ? `<script>
+(function () {
+  var f = document.getElementById('pv');
+  var badge = document.getElementById('live');
+  var statsUrl = ${JSON.stringify(`/p/${session}/stats`)};
+  var base = ${JSON.stringify(src)};
+  var cur = null;
+  function setBadge(t) { if (badge) badge.textContent = t; }
+  async function poll() {
+    try {
+      var r = await fetch(statsUrl, { cache: 'no-store' });
+      if (!r.ok) { setBadge('○ 待機 (版なし)'); return; }
+      var j = await r.json();
+      var h = j.latest;
+      if (h && cur && h !== cur) {
+        f.src = base + (base.indexOf('?') < 0 ? '?' : '&') + 'v=' + encodeURIComponent(h);
+        setBadge('↻ ' + new Date().toLocaleTimeString() + ' に更新');
+      } else if (h) {
+        setBadge('● live');
+      }
+      cur = h;
+    } catch (e) { /* network blip — 次の poll で回復 */ }
+  }
+  poll();
+  setInterval(poll, 3000);
+})();
+</script>`
+    : "";
+
   const body = session
-    ? `<iframe class="frame" sandbox="${sandbox}" src="${escapeAttr(src)}"></iframe>`
+    ? `<iframe id="pv" class="frame" sandbox="${sandbox}" src="${escapeAttr(src)}"></iframe>`
     : `<div class="hint">
          <p>静的 UI プレビュー配信基盤。tar.gz を <code>PUT /p/new</code> へ送ると
             <code>{ session, hash }</code> が返ります。</p>
@@ -100,6 +133,7 @@ function demoPage(url: URL, env: Env): Response {
     header { padding: 8px 16px; border-bottom: 1px solid #8884; display: flex; gap: 12px; align-items: baseline; }
     header h1 { font-size: 14px; margin: 0; }
     header .sess { opacity: .6; font-family: ui-monospace, monospace; font-size: 12px; }
+    header .live { margin-left: auto; font-size: 12px; color: #00875a; font-variant-numeric: tabular-nums; }
     .frame { display: block; width: 100%; height: calc(100vh - 42px); border: 0; }
     .hint { padding: 24px; max-width: 720px; }
     code { font-family: ui-monospace, monospace; background: #8881; padding: 1px 4px; border-radius: 3px; }
@@ -109,8 +143,10 @@ function demoPage(url: URL, env: Env): Response {
   <header>
     <h1>ui-preview</h1>
     ${session ? `<span class="sess">session: ${escapeHtml(session)} · latest</span>` : ""}
+    ${session ? `<span class="live" id="live">● live</span>` : ""}
   </header>
   ${body}
+  ${liveScript}
 </body>
 </html>`;
 
