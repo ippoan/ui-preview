@@ -83,3 +83,8 @@ export async function buildTarGz(entries: WriteEntry[]): Promise<Uint8Array> {
 export function file(name: string, content: string): WriteEntry {
   return { name, bytes: enc.encode(content) };
 }
+
+/** バイナリ (画像など) エントリ。R2 オフロード振り分けの検証用。 */
+export function bin(name: string, bytes: Uint8Array): WriteEntry {
+  return { name, bytes };
+}
