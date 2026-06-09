@@ -32,6 +32,10 @@ export default defineWorkersConfig({
         miniflare: {
           compatibilityDate: "2025-05-01",
           compatibilityFlags: ["nodejs_compat"],
+          // R2 オフロード (Issue #10) を検証するため in-memory バケットを供給する。
+          // wrangler.toml では [[r2_buckets]] を defer でコメントアウトしているので、
+          // テスト側だけ binding を与えて R2 経路を踏ませる。
+          r2Buckets: ["PREVIEW_R2"],
           // 閾値を小さくして suggestions / status を安く発火させる。
           bindings: {
             MAX_TAR_BYTES: "1048576",
@@ -40,6 +44,9 @@ export default defineWorkersConfig({
             IMAGE_RATIO_WARN: "0.5",
             // 別オリジン配信のテスト用に control (ui-preview.test) と異なる配信ホスト。
             PREVIEW_ORIGIN: "https://delivery.test",
+            // 振り分け: image/* は R2 へ、それ以外は SQLite。size 閾値は無効 (0)。
+            R2_OFFLOAD_IMAGES: "true",
+            R2_OFFLOAD_OVER_BYTES: "0",
           },
         },
       },

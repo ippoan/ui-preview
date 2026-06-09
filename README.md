@@ -45,16 +45,21 @@ DO 内 (`src/lib/extract.ts`) で展開時に強制する:
 
 ## メトリクス駆動の改善提案
 
-DO が版ごとに `size_bytes` / `file_count` / `created_at` / `image_bytes` を持ち、
-`stats` が生値 + 評価結果 (`status: ok|warn|critical` と `suggestions[]`) を返す
-(`src/lib/metrics.ts`)。閾値は wrangler.toml の `[vars]` で設定可能:
+DO が版ごとに `size_bytes` / `file_count` / `created_at` / `image_bytes` と、保存先別の
+`sqlite_bytes` / `r2_bytes` を持ち、`stats` が生値 + 評価結果
+(`status: ok|warn|critical` と `suggestions[]`) を返す (`src/lib/metrics.ts`)。
+閾値は wrangler.toml の `[vars]` で設定可能:
 
 | var | 既定 | 超過時の suggestion |
 |---|---|---|
 | `MAX_TAR_BYTES` | 25 MiB | (PUT を 413 で拒否) |
-| `SESSION_SOFT_LIMIT_BYTES` | 50 MiB | `session_over_limit` (古い版を掃除) |
-| `IMAGE_RATIO_WARN` | 0.5 | `image_offload` (画像を R2 へ) |
+| `SESSION_SOFT_LIMIT_BYTES` | 50 MiB | `session_over_limit` (古い版を掃除 / 画像を R2 へ) |
+| `IMAGE_RATIO_WARN` | 0.5 | `image_offload` (画像を R2 へ。R2 未設定時のみ) |
 | `MAX_VERSIONS` | 20 | `prune_versions` (latest 以外を TTL 削除) |
+
+`session_over_limit` (DO SQLite 圧迫) は **`sqlite_bytes` 合計**で判定する。画像を R2 へ
+オフロードした分は DO storage を食わないので、`R2BlobStore` を有効化すれば soft-limit を
+回避できる (下記「保存層の差し替え」)。
 
 ## MCP ツール
 
@@ -95,9 +100,33 @@ UI_PREVIEW_BASE=https://ui-preview.ippoan.org \
 
 ## 保存層の差し替え
 
-`BlobStore` 抽象 (`src/lib/blob-store.ts`) を最初から 1 枚噛ませてある。v1 は
-`SqliteBlobStore` (DO の SQLite storage 直書き) のみ。後付けで `R2BlobStore` を足し、
-展開時にエントリ単位で振り分ければ (テキスト系=SQLite / `image/*`=R2) 画像だけ R2 へ流せる。
+`BlobStore` 抽象 (`src/lib/blob-store.ts`) に `SqliteBlobStore` (DO の SQLite storage
+直書き) と `R2BlobStore` (R2 バケット) の 2 実装がある。展開時に `routeBlob()` が
+エントリ単位で振り分ける (テキスト系=SQLite / `image/*` or size 閾値超え=R2)。配信は
+SQLite を先に引き、miss したら R2 にフォールバックするので URL 体系は変わらない。
+
+R2 オフロードは **`PREVIEW_R2` binding がある時だけ**作動する (Issue #10)。DO SQLite が
+画像で上限に近づく (`get_preview_stats` の `status=critical` / `session_over_limit`) まで
+は defer してよく、その間は binding 無し = 全エントリ SQLite の従来挙動になる。
+
+有効化手順:
+
+```sh
+npx wrangler r2 bucket create ui-preview-blobs   # 1. バケット作成
+# 2. wrangler.toml の [[r2_buckets]] (PREVIEW_R2) のコメントを外す
+npx wrangler deploy                               # 3. deploy
+```
+
+振り分けは vars で調整する:
+
+| var | 既定 | 意味 |
+|---|---|---|
+| `R2_OFFLOAD_IMAGES` | `true` | `image/*` を R2 へ流す |
+| `R2_OFFLOAD_OVER_BYTES` | `0` | この byte 数以上を R2 へ (0 = size 閾値無効) |
+
+期限切れ版の R2 オブジェクトは TTL 掃除 (DO alarm) が `${hash}/` プレフィックスごと
+削除する。テストは `vitest.config.ts` の miniflare `r2Buckets` が in-memory バケットを
+供給して R2 経路を踏む。
 
 ## デプロイ先 / オリジン
 
@@ -167,4 +196,6 @@ npm run dev         # wrangler dev
 - [x] (部分) ⑤ sandbox iframe 埋め込みデモ
 - [x] ④ MCP ツール: `create_preview` / `get_preview_stats`
 - [x] ⑥ CCoW 側ワークフロー配線 (tsx→SSR→tar→DO PUT→preview_url)
-- [ ] (後続) R2BlobStore / 掃除・TTL / E2E・visual regression
+- [x] (後続) 掃除・TTL (DO alarm)
+- [x] (後続) R2BlobStore (画像オフロード、Issue #10。binding 有効化までは defer)
+- [ ] (後続) E2E・visual regression (別 repo / 別フェーズ、Issue #11 で out-of-scope 確定)

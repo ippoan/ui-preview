@@ -13,7 +13,7 @@
 import { Env, thresholds } from "../env";
 import { parseTarGz } from "../lib/tar";
 import { extract, ExtractError } from "../lib/extract";
-import { SqliteBlobStore } from "../lib/blob-store";
+import { SqliteBlobStore, R2BlobStore, routeBlob, type OffloadPolicy } from "../lib/blob-store";
 import { sha256Hex } from "../lib/hash";
 import { evaluateStats, type VersionMeta } from "../lib/metrics";
 
@@ -25,11 +25,15 @@ type VersionRow = {
   size_bytes: number;
   file_count: number;
   image_bytes: number;
+  sqlite_bytes: number;
+  r2_bytes: number;
 };
 
 export class PreviewDO {
   private readonly sql: SqlStorage;
   private readonly store: SqliteBlobStore;
+  /** 画像/閾値超えのオフロード先。binding 未設定なら null (全エントリ SQLite)。 */
+  private readonly r2: R2BlobStore | null;
 
   constructor(
     private readonly ctx: DurableObjectState,
@@ -42,12 +46,32 @@ export class PreviewDO {
         created_at INTEGER NOT NULL,
         size_bytes INTEGER NOT NULL,
         file_count INTEGER NOT NULL,
-        image_bytes INTEGER NOT NULL
+        image_bytes INTEGER NOT NULL,
+        sqlite_bytes INTEGER NOT NULL DEFAULT 0,
+        r2_bytes INTEGER NOT NULL DEFAULT 0
       );`,
     );
+    this.migrateVersionColumns();
     this.sql.exec(`CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
     this.store = new SqliteBlobStore(this.sql);
     this.store.init();
+    this.r2 = env.PREVIEW_R2 ? new R2BlobStore(env.PREVIEW_R2) : null;
+  }
+
+  /** 既存 DO の versions テーブルに sqlite_bytes / r2_bytes 列を後付けする (Issue #10)。 */
+  private migrateVersionColumns(): void {
+    const cols = this.sql
+      .exec<{ name: string }>("PRAGMA table_info(versions)")
+      .toArray()
+      .map((r) => r.name);
+    if (!cols.includes("sqlite_bytes")) {
+      this.sql.exec("ALTER TABLE versions ADD COLUMN sqlite_bytes INTEGER NOT NULL DEFAULT 0");
+      // R2 導入前の版は全て SQLite 居住だったので size_bytes を backfill する。
+      this.sql.exec("UPDATE versions SET sqlite_bytes = size_bytes");
+    }
+    if (!cols.includes("r2_bytes")) {
+      this.sql.exec("ALTER TABLE versions ADD COLUMN r2_bytes INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   private get session(): string {
@@ -209,18 +233,36 @@ export class PreviewDO {
       return json({ error: "tar_parse_failed", detail: String((e as Error).message) }, 400);
     }
 
+    // 展開した各エントリを SQLite / R2 に振り分ける (R2 binding が無ければ全て SQLite)。
+    const policy: OffloadPolicy = {
+      offloadImages: th.offloadImages,
+      offloadOverBytes: th.offloadOverBytes,
+    };
+    let sqliteBytes = 0;
+    let r2Bytes = 0;
+
     // 受信 → 展開 → 保存を直列に。中途半端な版が見えないようにブロックする。
     await this.ctx.blockConcurrencyWhile(async () => {
       for (const f of res.files) {
-        await this.store.put(`${hash}/${f.path}`, f.bytes, f.contentType);
+        const key = `${hash}/${f.path}`;
+        const dest = this.r2 ? routeBlob(f.contentType, f.bytes.length, policy) : "sqlite";
+        if (dest === "r2" && this.r2) {
+          await this.r2.put(key, f.bytes, f.contentType);
+          r2Bytes += f.bytes.length;
+        } else {
+          await this.store.put(key, f.bytes, f.contentType);
+          sqliteBytes += f.bytes.length;
+        }
       }
       this.sql.exec(
-        "INSERT INTO versions(hash, created_at, size_bytes, file_count, image_bytes) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO versions(hash, created_at, size_bytes, file_count, image_bytes, sqlite_bytes, r2_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)",
         hash,
         Date.now(),
         res.sizeBytes,
         res.fileCount,
         res.imageBytes,
+        sqliteBytes,
+        r2Bytes,
       );
       this.setLatest(hash);
     });
@@ -246,7 +288,10 @@ export class PreviewDO {
     onDelivery: boolean,
   ): Promise<Response> {
     const path = sub === "" ? "index.html" : sub;
-    const blob = await this.store.get(`${hash}/${path}`);
+    const key = `${hash}/${path}`;
+    // SQLite を先に引き、無ければ R2 にフォールバック (オフロードした画像等)。
+    // テキスト/小物は SQLite hit で速く、R2 を引くのは miss した時だけ。
+    const blob = (await this.store.get(key)) ?? (this.r2 ? await this.r2.get(key) : null);
     if (!blob) return text("not found", 404);
 
     const headers = new Headers({
@@ -284,6 +329,8 @@ export class PreviewDO {
       size_bytes: v.size_bytes,
       file_count: v.file_count,
       image_bytes: v.image_bytes,
+      sqlite_bytes: v.sqlite_bytes,
+      r2_bytes: v.r2_bytes,
     }));
     const evald = evaluateStats(metas, th);
     return json({
@@ -314,7 +361,19 @@ export class PreviewDO {
 
   /** DO alarm: 期限切れの版を掃除し、残があれば次の期限に再スケジュール。 */
   async alarm(): Promise<void> {
-    this.pruneExpired(Date.now());
+    const now = Date.now();
+    // R2 オフロード分も版ごと消すため、SQLite を消す前に期限切れ hash を控える。
+    const expiring = this.r2
+      ? this.sql
+          .exec<{ hash: string }>("SELECT hash FROM versions WHERE created_at < ?", now - this.ttlMs())
+          .toArray()
+      : [];
+    this.pruneExpired(now);
+    if (this.r2) {
+      for (const { hash } of expiring) {
+        await this.r2.deletePrefix(`${hash}/`);
+      }
+    }
     const rem = this.sql
       .exec<{ m: number | null }>("SELECT MIN(created_at) AS m FROM versions")
       .toArray();
@@ -366,9 +425,10 @@ export class PreviewDO {
     );
   }
 
+  /** DO SQLite に居住する合計 byte 数。over_limit / soft-limit は DO 圧迫 = これで測る。 */
   private sessionTotal(): number {
     const rows = this.sql
-      .exec<{ total: number | null }>("SELECT SUM(size_bytes) AS total FROM versions")
+      .exec<{ total: number | null }>("SELECT SUM(sqlite_bytes) AS total FROM versions")
       .toArray();
     return rows[0]?.total ?? 0;
   }

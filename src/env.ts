@@ -7,12 +7,22 @@
 export interface Env {
   PREVIEW_DO: DurableObjectNamespace;
 
+  // 画像/閾値超えエントリのオフロード先 (Issue #10)。binding 未設定なら R2 オフロードは
+  // 無効で全エントリが DO SQLite に入る (= 従来挙動。閾値到達まで R2 を生やさず defer 可)。
+  PREVIEW_R2?: R2Bucket;
+
   // ─── 閾値 (文字列 vars。未設定なら下の default) ───
   MAX_TAR_BYTES?: string;
   SESSION_SOFT_LIMIT_BYTES?: string;
   MAX_VERSIONS?: string;
   IMAGE_RATIO_WARN?: string;
   VERSION_TTL_SECONDS?: string;
+
+  // ─── R2 オフロード振り分け (Issue #10) ───
+  // image/* を R2 へ流すか ("true"/"false"、既定 true)。PREVIEW_R2 未設定時は無視。
+  R2_OFFLOAD_IMAGES?: string;
+  // この byte 数以上のエントリを R2 へ流す (0/空 = 無効)。
+  R2_OFFLOAD_OVER_BYTES?: string;
 
   // 親ページ (iframe デモ) が preview を読み込むオリジン。空 = 同一オリジン。
   PREVIEW_ORIGIN?: string;
@@ -29,6 +39,10 @@ export interface Thresholds {
   imageRatioWarn: number;
   /** 版の TTL (秒)。最後の publish からこの秒数経過した版を alarm で削除する。 */
   ttlSeconds: number;
+  /** `image/*` を R2 へオフロードするか (PREVIEW_R2 設定時のみ有効)。 */
+  offloadImages: boolean;
+  /** この byte 数以上のエントリを R2 へオフロードする (0 = 無効)。 */
+  offloadOverBytes: number;
 }
 
 const DEFAULTS: Thresholds = {
@@ -37,12 +51,26 @@ const DEFAULTS: Thresholds = {
   maxVersions: 20,
   imageRatioWarn: 0.5,
   ttlSeconds: 600, // 10 分
+  offloadImages: true,
+  offloadOverBytes: 0,
 };
 
 function num(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// 0 を許容する数値 (閾値 0 = 無効を表現できるよう num と分ける)。
+function numZero(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function bool(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw === "") return fallback;
+  return raw === "true" || raw === "1";
 }
 
 export function thresholds(env: Env): Thresholds {
@@ -52,5 +80,7 @@ export function thresholds(env: Env): Thresholds {
     maxVersions: num(env.MAX_VERSIONS, DEFAULTS.maxVersions),
     imageRatioWarn: num(env.IMAGE_RATIO_WARN, DEFAULTS.imageRatioWarn),
     ttlSeconds: num(env.VERSION_TTL_SECONDS, DEFAULTS.ttlSeconds),
+    offloadImages: bool(env.R2_OFFLOAD_IMAGES, DEFAULTS.offloadImages),
+    offloadOverBytes: numZero(env.R2_OFFLOAD_OVER_BYTES, DEFAULTS.offloadOverBytes),
   };
 }

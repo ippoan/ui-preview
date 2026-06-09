@@ -38,6 +38,13 @@ SESSION_SOFT_LIMIT_BYTES = "52428800"
 MAX_VERSIONS = "20"
 # 画像バイト比率の警告閾値。超過で「画像を R2 へオフロード」suggestion。
 IMAGE_RATIO_WARN = "0.5"
+# ─── R2 オフロード振り分け (Issue #10) ───
+# 下の [[r2_buckets]] (PREVIEW_R2) を有効化した時のみ作動する。binding が無ければ
+# 全エントリが DO SQLite に入る (= 従来挙動)。
+#   R2_OFFLOAD_IMAGES      : image/* を R2 へ流すか。"true"/"false" (既定 true)。
+#   R2_OFFLOAD_OVER_BYTES  : この byte 数以上を R2 へ。0/空 = size 閾値での振り分け無効。
+R2_OFFLOAD_IMAGES = "true"
+R2_OFFLOAD_OVER_BYTES = "0"
 # 版の TTL (秒)。最後の publish からこの秒数で版を DO alarm が削除する (ephemeral
 # プレビュー)。デフォルト 600 = 10 分。0/空なら 600 にフォールバック。
 VERSION_TTL_SECONDS = "600"
@@ -65,6 +72,20 @@ class_name = "PreviewDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PreviewDO"]
+
+# ─── R2: 画像/閾値超えエントリのオフロード先 (Issue #10) ──────────────────────
+# DO SQLite が画像で上限に近づいた時 (get_preview_stats の status=critical /
+# session_over_limit) に有効化する。着手トリガーに達するまでは defer なので、
+# 既定では **コメントアウト** しておく (binding 不在 = 全エントリ SQLite の従来挙動)。
+#
+# 有効化手順:
+#   1. バケット作成: `npx wrangler r2 bucket create ui-preview-blobs`
+#   2. 下の 3 行のコメントを外して deploy
+#   3. 必要なら R2_OFFLOAD_OVER_BYTES を上げ下げして振り分け閾値を調整
+# (テストでは vitest.config.ts の miniflare.r2Buckets が in-memory バケットを供給する)。
+# [[r2_buckets]]
+# binding = "PREVIEW_R2"
+# bucket_name = "ui-preview-blobs"
 
 # Custom domain = control 面 (親ページ / PUT / MCP / stats)。`wrangler deploy` で
 # ippoan.org ゾーンに DNS record + route を自動生成する (ref-files と同じ account)。
