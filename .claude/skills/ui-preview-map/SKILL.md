@@ -59,3 +59,28 @@ Cloudflare Workers + Durable Object ベース。**ビルド済み静的 UI 成�
 - `ui-preview` — この worker を consume して preview URL を発行する skill (一次の利用者)
 - `worker-vitest` — Vitest テスト (`test/`)
 - `cross-repo-symbol-index` — per-repo map の運用方針 (鮮度 hook)
+
+## CLAUDE.md から移設 (2026-07-07)
+
+## まず読むもの
+
+- [`README.md`](./README.md) — エンドポイント / 展開ガード / メトリクス / 開発手順
+- [Issue #1](https://github.com/ippoan/ui-preview/issues/1) — 設計の全体像・判断の経緯・PR 分割
+
+## 構成
+
+| path | 役割 |
+|---|---|
+| `src/index.ts` | Worker エントリ。session (=DO id) で振り分けて `PreviewDO` に委譲 + iframe デモ親ページ |
+| `src/do/preview-do.ts` | `PreviewDO`。受信→展開→保存→配信→stats を直列・アトミックに |
+| `src/lib/tar.ts` | 最小 tar リーダ (typeflag 保持) |
+| `src/lib/extract.ts` | 展開ガード3点 (traversal/MIME/特殊エントリ拒否) |
+| `src/lib/blob-store.ts` | `BlobStore` 抽象 + `SqliteBlobStore` (R2 差し替えポイント) |
+| `src/lib/metrics.ts` | `evaluateStats` (status/suggestions[]) |
+| `src/mcp/tools.ts` | MCP ツールの純粋ロジック (pool で実 DO テスト) |
+| `src/mcp/server.ts` | `createWorkerMcp` 配線 (`/mcp` 到達時のみ遅延 import) |
+| `src/env.ts` | binding + 閾値 (vars から数値化) |
+| `scripts/publish-preview.mjs` | CCoW 側: 静的成果物 → tar.gz → DO 直 PUT → preview_url |
+
+`@ippoan/mcp-cf-workers` は GitHub Packages 公開 (public でも npm read に token 要)。
+CI は `npm_scope: '@ippoan'` で install。ローカルは PAT か clone の file: link。
