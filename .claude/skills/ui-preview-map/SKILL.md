@@ -27,7 +27,7 @@ Cloudflare Workers + Durable Object ベース。**ビルド済み静的 UI 成�
 | `src/lib/metrics.ts` | `evaluateStats` (status / suggestions[]) |
 | `src/lib/{hash,mime}.ts` | hash / MIME 判定 |
 | `src/mcp/tools.ts` | MCP ツールの純粋ロジック (pool で実 DO テスト) |
-| `src/mcp/server.ts` | `createWorkerMcp` 配線 (`/mcp` 到達時のみ遅延 import) |
+| `src/mcp/server.ts` | `createWorkerMcpV2` 配線 (MCP 2026-07-28 + legacy 両対応、`/mcp` 到達時のみ遅延 import) |
 | `src/env.ts` | binding + 閾値 (vars から数値化) |
 | `scripts/publish-preview.mjs` | CCoW 側: 静的成果物 → tar.gz → DO 直 PUT → preview_url |
 
@@ -78,7 +78,7 @@ Cloudflare Workers + Durable Object ベース。**ビルド済み静的 UI 成�
 | `src/lib/blob-store.ts` | `BlobStore` 抽象 + `SqliteBlobStore` (R2 差し替えポイント) |
 | `src/lib/metrics.ts` | `evaluateStats` (status/suggestions[]) |
 | `src/mcp/tools.ts` | MCP ツールの純粋ロジック (pool で実 DO テスト) |
-| `src/mcp/server.ts` | `createWorkerMcp` 配線 (`/mcp` 到達時のみ遅延 import) |
+| `src/mcp/server.ts` | `createWorkerMcpV2` 配線 (`/mcp` 到達時のみ遅延 import) |
 | `src/env.ts` | binding + 閾値 (vars から数値化) |
 | `scripts/publish-preview.mjs` | CCoW 側: 静的成果物 → tar.gz → DO 直 PUT → preview_url |
 

@@ -63,8 +63,9 @@ DO が版ごとに `size_bytes` / `file_count` / `created_at` / `image_bytes` �
 
 ## MCP ツール
 
-`POST /mcp` で MCP (stateless Streamable HTTP) を提供する。`@ippoan/mcp-cf-workers`
-の `createWorkerMcp` を使用 (`src/mcp/server.ts`)。実ロジックは `src/mcp/tools.ts`。
+`POST /mcp` で MCP を提供する。`@ippoan/mcp-cf-workers` の `createWorkerMcpV2`
+(MCP 2026-07-28 / SDK v2。legacy 2025 クライアントも同一エンドポイントで serve) を
+使用 (`src/mcp/server.ts`)。実ロジックは `src/mcp/tools.ts`。
 
 - `create_preview(session?)` — DO 直 PUT 先 (`upload_url`) と `session` を発行。
   `session` 省略で新規採番。返ってきた `upload_url` に tar.gz を直 PUT する
