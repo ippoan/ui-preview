@@ -8,11 +8,10 @@ compatibility_flags = ["nodejs_compat"]
 # 他 ippoan worker と同じアカウント。
 account_id = "24b45709d060d957340180e995f0d373"
 
-# workers.dev サブドメイン (ui-preview.m-tama-ramu.workers.dev) を明示的に有効化する。
-# これは control とは別オリジンの **プレビュー配信先** (PREVIEW_ORIGIN)。custom_domain
-# を追加した deploy 以降 workers.dev preview が無効化され `error code: 1042` で配信不能に
-# なっていたため、明示 true で再有効化する。
-workers_dev = true
+# 2026-12-26 に公開を止めた (ユーザー判断)。workers.dev・version preview・独自ドメインとも閉じる。
+# `/mcp` と `PUT /p/*` に認証が無く、誰でもページを置ける状態だった。戻すときは、先に認証を付けること。
+workers_dev = false
+preview_urls = false
 
 [observability]
 enabled = true
@@ -86,13 +85,3 @@ new_sqlite_classes = ["PreviewDO"]
 # [[r2_buckets]]
 # binding = "PREVIEW_R2"
 # bucket_name = "ui-preview-blobs"
-
-# Custom domain = control 面 (親ページ / PUT / MCP / stats)。`wrangler deploy` で
-# ippoan.org ゾーンに DNS record + route を自動生成する (ref-files と同じ account)。
-#
-# プレビュー *配信* は別オリジン (PREVIEW_ORIGIN = ui-preview.m-tama-ramu.workers.dev)
-# で行う。理由と隔離モデルは上の [vars] PREVIEW_ORIGIN コメント参照。workers.dev は
-# 既定で同一 worker に向くので追加 route / 証明書は不要。
-[[routes]]
-pattern = "ui-preview.ippoan.org"
-custom_domain = true

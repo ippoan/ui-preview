@@ -1,5 +1,7 @@
 # ui-preview
 
+> **2026-12-26 に公開を止めた。** 下の URL はどれも届かない。`/mcp` と `PUT /p/*` に認証が無かったため。戻すときは先に認証を付ける。
+
 DO ベースの静的 UI プレビュー配信基盤。CCoW / 手書きで生成した UI (tsx) を SSR して
 できた静的成果物 (html/css/js) を、人間が **目視で確認** するためのプレビュー配信を
 Cloudflare Durable Object (DO) 単体で完結させる。R2 / Workflow は初期は持たない。
